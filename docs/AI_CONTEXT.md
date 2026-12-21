@@ -38,7 +38,8 @@
 
 ## 4. Hiện trạng & cấu trúc thư mục
 
-- Hiện tại thư mục dự án có `docs/`, `.gitignore`, `requirements.txt`, `venv/` (không commit) và `.git`; nhánh `main` (mặc định trên GitHub) **chỉ chứa `docs/`**, các thư mục con `G0…G13`, `Image` đang trống. **Chưa có mã nguồn**; code sẽ được dựng dần từ G0 theo lộ trình (đang thực hiện trên nhánh `feat/g0-chuan-bi`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- Hiện tại thư mục dự án có `docs/`, `.gitignore`, `requirements.txt`, `venv/` (không commit), `scripts/tao_anh_mau.py`, `data/samples/` (28 ảnh CCCD giả + `labels.csv`) và `.git`; nhánh `main` (mặc định trên GitHub) hiện chứa `docs/`, `.gitignore`, `requirements.txt` (đã gộp G0 theo thống nhất), **chưa có mã nguồn ứng dụng**; code ứng dụng sẽ được dựng dần từ G2 theo lộ trình (đang thực hiện trên nhánh `feat/g1-thiet-ke-du-lieu-mau`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- G1 (21/12/2026) đã xong: tài liệu chốt yêu cầu + bảng so sánh loại giấy tờ + danh sách trường + tóm tắt quy tắc 3 nhóm + phác thảo 2 màn hình giao diện + hướng dẫn tạo/che ảnh ở `docs/THIET_KE_G1.md`; bộ ảnh mẫu giả sinh bằng `scripts/tao_anh_mau.py` gồm 28 ảnh (7 nhóm × 4 ảnh: `ro_net`, `mo`, `nghieng`, `choi`, `co_qr`, `khong_qr`, `thieu_goc`) kèm `data/samples/labels.csv` (UTF-8 BOM, 13 cột, 28 dòng, số CCCD giả không trùng nhau, đúng quy ước L08). Ảnh thường có độ sáng trung bình 176–191 (không vượt ngưỡng 220); `mo` có 2 ảnh mờ nhẹ (Laplacian ~12.6, chữ còn đọc được) + 2 ảnh mờ nặng (~0.5); `choi` có vệt chói chéo, độ sáng ~223 (>220 → cảnh báo `qua_sang`). QR đọc được 4/4 ở `co_qr` và 4/4 ở `nghieng`; ảnh `thieu_goc` bị cắt mất QR. Chạy lại bộ ảnh: `.\venv\Scripts\python.exe -X utf8 scripts\tao_anh_mau.py`; xem thống kê số ảnh mỗi nhóm: `.\venv\Scripts\python.exe -X utf8 scripts\thong_ke_anh_mau.py` (hạt giống cố định).
 - `.gitignore` ở gốc dự án (G0.04, 21/12/2026) bỏ qua: `venv/`, `.venv/`, `.env` + `.env.*` (trừ `.env.example`), `data/real/`, `output/`, `logs/`, `*.log`, rác Python (`__pycache__/`, `*.py[cod]`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), `*.xlsx`/`*.csv` kết quả (trừ `docs/*.xlsx` và `data/samples/labels.csv`), file tạm `~$*.xlsx`, `*.tmp`, `Thumbs.db`, `desktop.ini`.
 - Đã có repo Git local + `origin` `https://github.com/NgTrQuMinh/IDScanCheck.git`; `main` chứa tài liệu, nhánh làm việc hiện tại là `feat/g0-chuan-bi` (không tạo lại `git init`).
 - Nếu sau này có nhánh Git chứa code tham chiếu (ví dụ `beta`), có thể xem/lấy file từ nhánh đó để tham khảo, nhưng **không sửa trực tiếp lên nhánh đó**; mọi thay đổi mới làm trên nhánh `feat/...` tách từ `main`.
@@ -118,8 +119,8 @@ python -m venv venv
 
 ## 6. Quy ước Git (tóm tắt — chi tiết ở `docs/GIT_WORKFLOW.md`)
 
-- `main` là nhánh chính (mặc định trên GitHub) và **chỉ chứa `docs/`**; không tự đưa code lên `main` khi chưa thống nhất.
-- Mỗi đầu việc tạo nhánh từ `main`: `feat/g<so>-<ten-khong-dau>` (ví dụ `feat/g3-quet-qr`).
+- `main` là nhánh chính (mặc định trên GitHub), hiện chứa `docs/` + `.gitignore` + `requirements.txt` (đã gộp G0 theo thống nhất), **chưa có code ứng dụng**; không tự merge code/giai đoạn mới vào `main` khi chưa thống nhất.
+- Mỗi đầu việc tạo nhánh từ `main`: `feat/g<so>-<ten-khong-dau>` (ví dụ `feat/g1-thiet-ke-du-lieu-mau`, `feat/g3-quet-qr`).
 - Commit theo mẫu `<loai>(<mã-việc>): mo ta tieng Viet khong dau`, loại gồm `feat`, `fix`, `docs`, `test`, `chore`, `refactor` (ví dụ `feat(G3.02): viet ham doc anh an toan`).
 - Chỉ `git add <file>` cụ thể, **không dùng `git add .`**.
 - Không commit: `.env*` (trừ `.env.example`), `data/real/`, `output/`, `venv/`, `__pycache__/`, `.pytest_cache/`, `logs/`, `*.xlsx`/`*.csv` kết quả, file tạm `~$*.xlsx`; **ngoại lệ được commit:** `docs/*.xlsx` và `data/samples/labels.csv`.
