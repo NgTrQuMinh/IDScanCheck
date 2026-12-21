@@ -1,0 +1,135 @@
+# NGỮ CẢNH DỰ ÁN IDScanCheck (DÁN ĐẦU MỖI CUỘC CHAT VỚI AI)
+
+> **Cách dùng:** mỗi lần mở cuộc trò chuyện mới với AI, dán toàn bộ nội dung file này (hoặc yêu cầu AI đọc `docs/AI_CONTEXT.md`), sau đó dán yêu cầu công việc `Gx.yy` cần làm. Prompt mẫu chi tiết nằm ở `docs/PROMPT_CHO_AI.md`.
+
+## 1. Tóm tắt dự án
+
+- **Tên:** IDScanCheck — công cụ cá nhân chạy trên Windows, Python 3.10, giao diện Streamlit.
+- **Mục tiêu:** đọc QR/OCR ảnh **Căn cước công dân (CCCD)** → chuẩn hóa dữ liệu → kiểm tra theo bộ mã `L01..L13` → chia mỗi bản ghi vào 1 trong 3 nhóm:
+  - `chac_chan` — **Chắc chắn** (xanh)
+  - `can_xem_lai` — **Cần xem lại** (vàng)
+  - `chua_ro` — **Chưa rõ** (đỏ)
+- Người dùng rà soát, sửa trường, nhập tay, bấm "Xác nhận đúng" trên giao diện rồi xuất **Excel/CSV**.
+- Người dùng là **1 người mới học lập trình**: cần code đơn giản, dễ đọc, chú thích tiếng Việt, giải thích ngắn gọn khi cần.
+- **Phạm vi bản đầu:** chỉ CCCD; ảnh `jpg / jpeg / png`; tối đa **5 MB/ảnh**; **không cần AI/API key** (G6 AI và G13 mở rộng là tùy chọn, mặc định tắt).
+
+## 2. Nguyên tắc bất di bất dịch
+
+1. **Mặc định nghi ngờ:** chỉ xếp `chac_chan` khi có bằng chứng rõ ràng; thiếu bằng chứng → `can_xem_lai`.
+2. **Không bao giờ sập:** mọi lỗi bất ngờ trong xử lý phải bắt lại và trả bản ghi `chua_ro` kèm `L13`.
+3. **Không đoán dữ liệu:** trường không đọc được để `None`, không tự điền.
+4. **Ưu tiên QR:** QR đọc được là nguồn chính thức; OCR chỉ dùng khi QR thất bại (hoặc để đối chiếu khi bật `bat_doi_chieu_qr_ocr`).
+5. **Bảo mật:** không ghi số CCCD đầy đủ vào log (chỉ giữ 4 số cuối, dạng `********1234`); không tự lưu ảnh/dữ liệu thật ra đĩa; không commit `.env`, ảnh thật, `output/`; không bao giờ in API key ra chat/log.
+6. **Ngôn ngữ:** tên biến, tên hàm, mã lý do, tên file dùng **tiếng Việt không dấu** đúng như tài liệu; thông báo hiển thị cho người dùng bằng tiếng Việt có dấu; comment bằng tiếng Việt.
+7. **Tối giản, đúng phạm vi:** chỉ làm đúng việc được giao; không tự đổi cấu trúc thư mục, không tự thêm thư viện ngoài `requirements.txt` khi chưa hỏi.
+
+## 3. Tài liệu chuẩn (AI phải đọc trước khi làm)
+
+| File | Vai trò |
+|---|---|
+| `docs/CLASSIFICATION_RULES.md` | **Đặc tả nghiệp vụ bắt buộc** — nguồn chuẩn số 1 khi có khác biệt |
+| `docs/BAO_CAO_HUONG_LAM_VA_PHAN_TICH_HE_THONG.md` | Phân tích kiến trúc, rủi ro, gợi ý triển khai |
+| `docs/GIT_WORKFLOW.md` | Quy trình nhánh, commit, push và xử lý sự cố Git |
+| `docs/PROMPT_CHO_AI.md` | Bộ prompt mẫu sẵn dán cho từng tình huống |
+| `docs/LO_TRINH_CONG_VIEC.md` | Bản đọc nhanh danh sách 86 việc bắt buộc + 13 việc tùy chọn `G0..G13` (xuất từ Excel) |
+| `docs/lo_trinh_tool_giay_to_ban_ca_nhan.xlsx` | Danh sách công việc `G0..G13` (sheet `Công việc`) + prompt gốc (sheet `Prompt nền`) |
+
+> Ghi chú: sheet `Quy tắc phân loại` trong Excel là bản tóm tắt cũ (chỉ có `L01..L12`), sheet `Prompt nền` mô tả cũ cho `ly_do` (danh sách chuỗi); **luôn ưu tiên `docs/CLASSIFICATION_RULES.md`** (có đủ `L13`, `LyDo` dạng dict 3 khóa, quy tắc cứng/mềm, 18 ca kiểm thử).
+
+## 4. Hiện trạng & cấu trúc thư mục
+
+- Hiện tại thư mục dự án **chỉ có `docs/`** (các thư mục con `G0…G13`, `Image` đang trống); **chưa có mã nguồn, chưa có `.git` local**; repo GitHub `NgTrQuMinh/IDScanCheck` đang trống. Code sẽ được dựng dần từ G0 theo lộ trình. Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- Nếu sau này có nhánh Git chứa code tham chiếu (ví dụ `beta`), có thể xem/lấy file từ nhánh đó để tham khảo, nhưng **không sửa trực tiếp lên nhánh đó**; mọi thay đổi mới làm trên nhánh `feat/...` tách từ `main`.
+
+Cấu trúc thư mục đích (chi tiết ở báo cáo phân tích mục 4.2):
+
+```
+IDScanCheck/
+├── app/app.py                 Giao diện Streamlit (G8)
+├── core/
+│   ├── models.py              BanGhi, LyDo (G2.02)
+│   ├── normalize.py           Chuẩn hóa dữ liệu (G7.03, G7.04, G3.06)
+│   ├── logger.py              Logger + che số CCCD (G2.04)
+│   ├── image_io.py            Đọc ảnh an toàn (G3.02)
+│   ├── qr_reader.py           Đọc QR + tách chuỗi QR (G3.03–G3.07)
+│   ├── preprocess.py          Đánh giá ảnh, nắn thẳng, tiền xử lý (G4)
+│   ├── ocr.py                 PaddleOCR tiếng Việt + tách trường (G5)
+│   ├── ai_client.py           AI tùy chọn, mặc định tắt (G6)
+│   ├── validators.py          Kiểm tra dữ liệu, đối chiếu QR/OCR (G7)
+│   ├── classifier.py          Phân loại 3 nhóm, L10, thao tác người dùng (G7)
+│   ├── pipeline.py            process_file / process_nhieu (G7.10–G7.11)
+│   └── exporter.py            Xuất Excel / CSV (G9)
+├── data/samples/              Ảnh CCCD giả + labels.csv (được phép commit)
+├── tests/                      pytest (G10)
+├── scripts/                    Script thử/đánh giá theo lộ trình
+├── config.py                   CAU_HINH + hằng số
+├── main.py                     Dòng lệnh thử pipeline
+├── requirements.txt
+├── run.bat
+├── .streamlit/config.toml
+├── README.md
+├── .gitignore
+└── docs/
+```
+
+## 5. Môi trường & lệnh chạy trên máy người dùng
+
+- Windows 10/11, **Python 3.10.11** tại `C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe`.
+- Trong PowerShell, `python` có thể trỏ stub Microsoft Store → luôn dùng đường dẫn đầy đủ hoặc `.\venv\Scripts\python.exe`.
+- Tạo môi trường ảo & cài thư viện:
+
+```powershell
+& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe" -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+- Chạy kiểm thử / biên dịch / web / CLI:
+
+```powershell
+.\venv\Scripts\python.exe -X utf8 -m pytest -q
+.\venv\Scripts\python.exe -m compileall -q config.py core app main.py scripts tests
+.\venv\Scripts\python.exe -m streamlit run app\app.py
+.\venv\Scripts\python.exe -X utf8 main.py data\samples
+```
+
+- Bộ thư viện đã từng chạy ổn với Python 3.10 (dùng để pin trong `requirements.txt`):
+  `streamlit==1.65.0`, `opencv-contrib-python==4.10.0.84`, `numpy==2.2.6`, `pillow==12.3.0`,
+  `pyzbar==0.1.9`, `paddlepaddle==3.3.1`, `paddleocr==3.8.0`, `pandas==2.3.3`,
+  `openpyxl==3.1.5`, `python-dotenv==1.2.4`, `pytest==9.2.0`.
+  Không cài thêm `opencv-python` (dùng `opencv-contrib-python`).
+
+### Lưu ý kỹ thuật quan trọng (tránh lỗi đã gặp)
+
+- **PaddleOCR trên Windows CPU:** đặt `os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "False")` **trước khi import `paddleocr`** để tránh lỗi oneDNN/MKLDNN (`ConvertPirAttribute2RuntimeAttribute`). Không import PaddleOCR ở top-level của module dùng chung (chỉ khởi tạo khi thực sự cần OCR).
+- **Đường dẫn tiếng Việt có dấu:** đọc ảnh bằng `np.fromfile` + `cv2.imdecode`, **không dùng `cv2.imread`**.
+- **Streamlit 1.65:** dùng `width="stretch"` thay cho `use_container_width` (tham số cũ bị deprecated); giới hạn upload 5 MB đặt trong `.streamlit/config.toml` (`maxUploadSize = 5`).
+- **Excel/CSV:** cột số CCCD phải lưu dạng văn bản (`number_format = "@"`) để giữ số `0` đầu; CSV ghi `utf-8-sig` để Excel hiển thị đúng tiếng Việt.
+- **File Excel đang mở trong Microsoft Excel** có thể khóa file `docs/lo_trinh...xlsx` khiến `git checkout`/`git pull` lỗi; đóng Excel trước khi thao tác Git.
+- Nếu PowerShell báo exit code 1 kèm cảnh báo `pytest`/Paddle/Streamlit in ra stderr nhưng kết quả vẫn `passed`, hãy kiểm tra dòng tổng kết thay vì chỉ nhìn exit code.
+
+## 6. Quy ước Git (tóm tắt — chi tiết ở `docs/GIT_WORKFLOW.md`)
+
+- `main` là nhánh chính (mặc định trên GitHub) và **chỉ chứa `docs/`**; không tự đưa code lên `main` khi chưa thống nhất.
+- Mỗi đầu việc tạo nhánh từ `main`: `feat/g<so>-<ten-khong-dau>` (ví dụ `feat/g3-quet-qr`).
+- Commit theo mẫu `<loai>(<mã-việc>): mo ta tieng Viet khong dau`, loại gồm `feat`, `fix`, `docs`, `test`, `chore`, `refactor` (ví dụ `feat(G3.02): viet ham doc anh an toan`).
+- Chỉ `git add <file>` cụ thể, **không dùng `git add .`**.
+- Không commit: `.env*` (trừ `.env.example`), `data/real/`, `output/`, `venv/`, `__pycache__/`, `.pytest_cache/`, `logs/`, `*.xlsx`/`*.csv` kết quả, file tạm `~$*.xlsx`; **ngoại lệ được commit:** `docs/*.xlsx` và `data/samples/labels.csv`.
+
+## 7. Quy trình bắt buộc khi AI nhận việc
+
+1. Đọc đúng tài liệu liên quan và mã việc `Gx.yy` được giao trước khi code.
+2. Nếu thiếu thông tin quan trọng: hỏi lại **tối đa 1 câu**, không tự đoán; việc lớn thì nêu kế hoạch ngắn (file sẽ sửa) trước khi code.
+3. Chỉ sửa/tạo file thuộc phạm vi việc này; giữ nguyên cấu trúc và tên đã quy định.
+4. Sau khi sửa: chạy `compileall` và `pytest` (nếu đã có test); sửa đến khi xanh mới báo xong.
+5. Báo cáo cuối ngắn gọn: file đã sửa, cách chạy thử, kết quả kiểm tra, việc còn lại (nếu có).
+6. Nếu AI lan man hoặc tự ý đổi thứ khác: dừng lại, chỉ làm đúng yêu cầu được giao.
+
+## 8. Những điều AI không được làm
+
+- Không đưa bản ghi vào `chac_chan` khi còn bất kỳ lý do nào (trừ khi người dùng xác nhận đúng và chỉ còn lý do mềm theo mục 8 của `CLASSIFICATION_RULES.md`).
+- Không tự điền dữ liệu không đọc được; không bỏ qua lỗi bằng cách đoán mò.
+- Không để chương trình sập vì ảnh hoặc dữ liệu xấu.
+- Không ghi số CCCD đầy đủ, nội dung OCR/QR đầy đủ hoặc API key vào log/chat/ảnh chụp màn hình.
+- Không tự đổi mã lý do, thứ tự ưu tiên nhóm, tên biến/hàm đã quy định hoặc ngưỡng trong `CAU_HINH`.
+- Không tự đổi 3 cờ đã chốt: `bat_L04_cho_qr = True`, `bat_L08 = True`, `bat_doi_chieu_qr_ocr = False`.
+- Không dùng ảnh CCCD thật khi phát triển; chỉ dùng ảnh giả/đã che.
