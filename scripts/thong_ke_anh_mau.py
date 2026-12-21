@@ -16,8 +16,11 @@ GOC_DU_AN = Path(__file__).resolve().parent.parent
 THU_MUC_MAU = GOC_DU_AN / "data" / "samples"
 DUONG_DAN_NHAN = THU_MUC_MAU / "labels.csv"
 
+# Thư mục chứa các file lỗi mẫu (không tính vào 30 ảnh mẫu)
+THU_MUC_LOI = THU_MUC_MAU / "loi"
+
 # Thứ tự in các nhóm chất lượng cho dễ đọc
-THU_TU_NHOM = ["ro_net", "mo", "nghieng", "choi", "co_qr", "khong_qr", "thieu_goc"]
+THU_TU_NHOM = ["ro_net", "mo", "nghieng", "choi", "toi", "co_qr", "khong_qr", "thieu_goc"]
 
 
 # Hàm đọc toàn bộ các dòng trong labels.csv
@@ -87,6 +90,17 @@ def main():
             print("  -", ten)
     else:
         print(f"Đã kiểm tra: đủ {len(cac_dong)} file ảnh tồn tại trong {THU_MUC_MAU}")
+
+    # Liệt kê các file lỗi mẫu trong data/samples/loi (không tính vào 30 ảnh mẫu)
+    if THU_MUC_LOI.exists():
+        # Chỉ lấy file thật, bỏ qua README.md hướng dẫn
+        cac_file_loi = sorted(
+            p.name for p in THU_MUC_LOI.iterdir() if p.is_file() and p.name != "README.md"
+        )
+        print()
+        print(f"File lỗi mẫu trong {THU_MUC_LOI} (không tính vào ảnh mẫu): {len(cac_file_loi)} file")
+        for ten in cac_file_loi:
+            print("  -", ten)
 
 
 # Chỉ chạy hàm main khi chạy file trực tiếp bằng dòng lệnh

@@ -3,6 +3,8 @@
 
 - Toàn bộ dữ liệu (số CCCD, họ tên, ngày tháng, địa chỉ) là DỮ LIỆU GIẢ,
   không lấy từ giấy tờ thật và không có giá trị sử dụng.
+- Sinh 30 ảnh mẫu (7 nhóm × 4 ảnh + nhóm quá tối 2 ảnh) kèm labels.csv,
+  và 3 file lỗi mẫu trong data/samples/loi/ (ảnh nhỏ, file hỏng, sai định dạng).
 - Dùng hạt giống ngẫu nhiên cố định nên chạy lại cho cùng kết quả.
 - Cách dùng:
     .\\venv\\Scripts\\python.exe -X utf8 scripts\\tao_anh_mau.py
@@ -23,10 +25,13 @@ GOC_DU_AN = Path(__file__).resolve().parent.parent
 THU_MUC_MAU = GOC_DU_AN / "data" / "samples"
 DUONG_DAN_NHAN = THU_MUC_MAU / "labels.csv"
 
+# Thư mục chứa các file lỗi mẫu (ảnh quá nhỏ, file hỏng, sai định dạng)
+THU_MUC_LOI = THU_MUC_MAU / "loi"
+
 # Hạt giống cố định để kết quả tái lập được
 HAT_GIONG = 20261221
 
-# Số ảnh sinh cho mỗi nhóm
+# Số ảnh mặc định sinh cho mỗi nhóm (nhóm nào ít ảnh hơn thì ghi đè bằng "so_anh")
 SO_ANH_MOI_NHOM = 4
 
 # Đuôi file xen kẽ jpg/png cho đủ 2 loại ảnh bản đầu hỗ trợ
@@ -43,11 +48,17 @@ MAU_NEN_THUONG = (146, 154, 164)
 MAU_NEN_TOI = (116, 124, 134)
 MAU_NEN_THE = (212, 208, 198)
 
+# Hệ số nhân độ sáng cho ảnh quá tối (kết quả trung bình < ngưỡng 40 của CAU_HINH)
+HE_SO_LAM_TOI = 0.16
+
+# Kích thước cạnh dài ảnh quá nhỏ mẫu (nhỏ hơn canh_nho_toi_thieu = 600)
+CANH_DAI_ANH_NHO = 400
+
 # Kích thước khung ảnh và thẻ CCCD giả (tỉ lệ thẻ thật khoảng 85,6 x 54 mm)
 RONG_KHUNG, CAO_KHUNG = 1100, 730
 RONG_THE, CAO_THE = 1000, 630
 
-# Cấu hình 7 nhóm ảnh mẫu
+# Cấu hình các nhóm ảnh mẫu (7 nhóm × 4 ảnh + nhóm toi 2 ảnh = 30 ảnh)
 NHOM_CAU_HINH = [
     {
         "nhom": "ro_net",
@@ -90,6 +101,13 @@ NHOM_CAU_HINH = [
         "ve_qr": True,  # vẽ QR rồi cắt mất cùng góc phải trên
         "nen": MAU_NEN_THUONG,
         "ghi_chu": "Ảnh rõ nhưng bị cắt mất góc phải trên (mất QR)",
+    },
+    {
+        "nhom": "toi",
+        "ve_qr": False,
+        "nen": MAU_NEN_THUONG,
+        "so_anh": 2,  # chỉ cần 2 ảnh để tổng bộ mẫu là 30 ảnh
+        "ghi_chu": "Ảnh bị làm tối mạnh (nhân độ sáng {he_so}), không QR",
     },
 ]
 
@@ -275,6 +293,14 @@ def them_choi(anh):
     return Image.fromarray(mang.astype(np.uint8), mode="RGB")
 
 
+# Hàm làm tối mạnh toàn ảnh để mô phỏng ảnh chụp thiếu sáng / quá tối
+def lam_toi(anh):
+    """Giảm độ sáng toàn ảnh theo hệ số HE_SO_LAM_TOI."""
+    mang = np.asarray(anh).astype(np.float32)
+    mang = np.clip(mang * HE_SO_LAM_TOI, 0, 255)
+    return Image.fromarray(mang.astype(np.uint8), mode="RGB")
+
+
 # Hàm vẽ một thẻ CCCD giả lên khung ảnh
 def tao_anh_the(du_lieu, ve_qr, mau_nen):
     """Trả về ảnh PIL của thẻ CCCD giả đặt trên nền mau_nen."""
@@ -339,6 +365,39 @@ def tao_anh_the(du_lieu, ve_qr, mau_nen):
     return anh
 
 
+# Hàm tạo các file lỗi mẫu trong data/samples/loi (không tính vào 30 ảnh mẫu)
+def tao_file_loi():
+    """Tạo file ảnh quá nhỏ, file hỏng, file sai định dạng và README hướng dẫn."""
+    THU_MUC_LOI.mkdir(parents=True, exist_ok=True)
+
+    # 1. Ảnh quá nhỏ: thu nhỏ ảnh rõ nét (không QR) xuống cạnh dài 400 điểm ảnh
+    anh_goc = Image.open(THU_MUC_MAU / "ro_net" / "ro_net_01.jpg").convert("RGB")
+    rong, cao = anh_goc.size
+    ti_le = CANH_DAI_ANH_NHO / max(rong, cao)
+    anh_nho = anh_goc.resize((round(rong * ti_le), round(cao * ti_le)), Image.LANCZOS)
+    anh_nho.save(THU_MUC_LOI / "anh_qua_nho.jpg", format="JPEG", quality=90)
+
+    # 2. File hỏng: ghi chữ thường vào file đuôi .jpg để không giải mã được thành ảnh
+    (THU_MUC_LOI / "file_hong.jpg").write_text("Day khong phai file anh hop le.", encoding="utf-8")
+
+    # 3. Sai định dạng: ảnh BMP hợp lệ nhưng đuôi .bmp không nằm trong định dạng cho phép
+    anh_bmp = Image.new("RGB", (420, 240), (180, 190, 200))
+    anh_bmp.save(THU_MUC_LOI / "sai_dinh_dang.bmp", format="BMP")
+
+    # 4. README mô tả mong đợi khi kiểm tra các file lỗi
+    ghi_chu = (
+        "# File lỗi mẫu (không tính vào 30 ảnh mẫu)\n\n"
+        "- `anh_qua_nho.jpg`: ảnh hợp lệ nhưng cạnh dài 400 px (< 600) → cảnh báo `qua_nho` / `L04`.\n"
+        "- `file_hong.jpg`: không giải mã được thành ảnh → `L03` (chua_ro).\n"
+        "- `sai_dinh_dang.bmp`: đuôi không thuộc jpg/jpeg/png → `L03` (chua_ro).\n\n"
+        "Ca quá 5 MB không lưu sẵn trong Git để tránh phình repo; sẽ tạo file tạm khi chạy test (G3/G10).\n"
+    )
+    (THU_MUC_LOI / "README.md").write_text(ghi_chu, encoding="utf-8")
+
+    # Trả về danh sách file lỗi để main in ra màn hình
+    return ["anh_qua_nho.jpg", "file_hong.jpg", "sai_dinh_dang.bmp"]
+
+
 # Hàm chính: sinh toàn bộ ảnh và ghi labels.csv
 def main():
     rng = random.Random(HAT_GIONG)
@@ -351,7 +410,9 @@ def main():
         thu_muc = THU_MUC_MAU / nhom
         thu_muc.mkdir(parents=True, exist_ok=True)
 
-        for i in range(1, SO_ANH_MOI_NHOM + 1):
+        # Số ảnh của nhóm: mặc định 4, nhóm toi chỉ cần 2
+        so_anh = cau_hinh.get("so_anh", SO_ANH_MOI_NHOM)
+        for i in range(1, so_anh + 1):
             # Sinh dữ liệu giả và vẽ thẻ
             du_lieu = tao_du_lieu_gia(rng, i, da_dung)
             anh = tao_anh_the(du_lieu, cau_hinh["ve_qr"], cau_hinh["nen"])
@@ -370,6 +431,8 @@ def main():
                 # Cắt bỏ phần bên phải (gồm góc trên phải chứa QR) để mô phỏng ảnh thiếu góc
                 _, cao = anh.size
                 anh = anh.crop((0, 0, 800, cao))
+            elif nhom == "toi":
+                anh = lam_toi(anh)
 
             # Đặt tên file và lưu ảnh
             duoi_file = DUOI_FILE[i - 1]
@@ -387,6 +450,8 @@ def main():
             if nhom == "mo":
                 muc_do = "nhẹ" if i <= 2 else "nặng"
                 ghi_chu = f"Ảnh mờ {muc_do} (Gaussian bán kính {ban_kinh}), không QR"
+            elif nhom == "toi":
+                ghi_chu = cau_hinh["ghi_chu"].format(he_so=HE_SO_LAM_TOI)
             else:
                 ghi_chu = cau_hinh["ghi_chu"].format(goc=abs(goc))
 
@@ -395,6 +460,8 @@ def main():
                 canh_bao = "mo"
             elif nhom == "choi":
                 canh_bao = "qua_sang"
+            elif nhom == "toi":
+                canh_bao = "qua_toi"
             else:
                 canh_bao = ""
 
@@ -422,7 +489,11 @@ def main():
         ghi.writeheader()
         ghi.writerows(cac_dong_nhan)
 
+    # Tạo các file lỗi mẫu trong data/samples/loi (không tính vào 30 ảnh mẫu)
+    cac_file_loi = tao_file_loi()
+
     print(f"Đã sinh {len(cac_dong_nhan)} ảnh mẫu giả trong: {THU_MUC_MAU}")
+    print(f"Đã tạo {len(cac_file_loi)} file lỗi mẫu trong: {THU_MUC_LOI}")
     print(f"Đã ghi file nhãn: {DUONG_DAN_NHAN}")
 
 
