@@ -78,10 +78,13 @@ IDScanCheck/
 - Đã kiểm tra 21/12/2026 (G0.01): `python --version`, `py --version`, `py -3.10 --version` đều trả `Python 3.10.11`; thư mục `Python310` đứng trước stub `WindowsApps` trong PATH nên lệnh `python` chạy đúng.
 - Nếu sau này PowerShell trỏ stub Microsoft Store (`WindowsApps\python.exe`) hoặc gặp lỗi lạ: dùng đường dẫn đầy đủ `& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe"`, `py -3.10`, hoặc `.\venv\Scripts\python.exe`.
 - Đã kiểm tra 21/12/2026 (G0.02): **VS Code 1.151.1** tại `C:\Users\nguye\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd`; đã cài các extension Python: `ms-python.python@2026.14.0`, `ms-python.vscode-pylance@2026.4.1`, `ms-python.debugpy@2026.6.0` (kèm `donjayamanne.python-extension-pack`, `donjayamanne.python-environment-manager`, `ms-python.vscode-python-envs`, `kevinrose.vsc-python-indent`).
-- Tạo môi trường ảo & cài thư viện:
+- Đã tạo môi trường ảo (G0.03, 21/12/2026): `venv\` (Python 3.10.11, pip 23.0.1). Kích hoạt trong PowerShell bằng `. .\venv\Scripts\Activate.ps1`; sau khi kích hoạt, `python` trỏ `venv\Scripts\python.exe`. Đã cài thử `requests 2.34.2` trong venv và import thành công (chỉ để kiểm chứng venv).
+- Nếu gặp lỗi `running scripts is disabled on this system`: do PowerShell ExecutionPolicy đang chặn script. Cách xử lý: chạy `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned` rồi chọn `Y`, mở lại PowerShell; hoặc không đổi policy thì gọi trực tiếp `.\venv\Scripts\python.exe` / `.\venv\Scripts\pip.exe`.
+- Tạo môi trường ảo & cài thư viện (nếu cần tạo lại):
 
 ```powershell
-& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe" -m venv venv
+python -m venv venv
+. .\venv\Scripts\Activate.ps1
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
