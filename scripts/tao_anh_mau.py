@@ -35,46 +35,60 @@ DUOI_FILE = [".jpg", ".png", ".jpg", ".png"]
 # Góc xoay (độ) cho 4 ảnh nhóm nghieng (có dương có âm)
 GOC_NGHIENG = [8, -10, 12, -14]
 
+# Bán kính làm mờ cho 2 ảnh mờ nhẹ (vẫn đọc được chữ) và 2 ảnh mờ nặng
+BAN_KINH_MO = [1.6, 1.6, 4.5, 4.5]
+
+# Màu nền khung ảnh và màu nền thẻ (đã hạ độ sáng để không vượt ngưỡng 220 của CAU_HINH)
+MAU_NEN_THUONG = (146, 154, 164)
+MAU_NEN_TOI = (116, 124, 134)
+MAU_NEN_THE = (212, 208, 198)
+
 # Kích thước khung ảnh và thẻ CCCD giả (tỉ lệ thẻ thật khoảng 85,6 x 54 mm)
 RONG_KHUNG, CAO_KHUNG = 1100, 730
 RONG_THE, CAO_THE = 1000, 630
 
-# Cấu hình 6 nhóm ảnh mẫu
+# Cấu hình 7 nhóm ảnh mẫu
 NHOM_CAU_HINH = [
     {
         "nhom": "ro_net",
         "ve_qr": False,
-        "nen": (224, 230, 236),
+        "nen": MAU_NEN_THUONG,
         "ghi_chu": "Ảnh rõ nét, chụp thẳng, không QR",
     },
     {
         "nhom": "mo",
         "ve_qr": False,
-        "nen": (224, 230, 236),
-        "ghi_chu": "Ảnh làm mờ Gaussian (bán kính 4.5), không QR",
+        "nen": MAU_NEN_THUONG,
+        "ghi_chu": "Ảnh làm mờ Gaussian, không QR",
     },
     {
         "nhom": "nghieng",
         "ve_qr": True,
-        "nen": (224, 230, 236),
+        "nen": MAU_NEN_THUONG,
         "ghi_chu": "Ảnh xoay {goc} độ, có QR",
+    },
+    {
+        "nhom": "choi",
+        "ve_qr": False,
+        "nen": MAU_NEN_THUONG,
+        "ghi_chu": "Ảnh bị chói sáng (vệt trắng chéo + tăng sáng toàn ảnh), không QR",
     },
     {
         "nhom": "co_qr",
         "ve_qr": True,
-        "nen": (224, 230, 236),
+        "nen": MAU_NEN_THUONG,
         "ghi_chu": "Ảnh rõ nét, chụp thẳng, có QR",
     },
     {
         "nhom": "khong_qr",
         "ve_qr": False,
-        "nen": (198, 204, 210),
+        "nen": MAU_NEN_TOI,
         "ghi_chu": "Ảnh rõ nét, không QR, nền xám hơi tối",
     },
     {
         "nhom": "thieu_goc",
         "ve_qr": True,  # vẽ QR rồi cắt mất cùng góc phải trên
-        "nen": (224, 230, 236),
+        "nen": MAU_NEN_THUONG,
         "ghi_chu": "Ảnh rõ nhưng bị cắt mất góc phải trên (mất QR)",
     },
 ]
@@ -238,16 +252,39 @@ def tao_du_lieu_gia(rng, chi_so, da_dung):
     }
 
 
+# Hàm thêm hiệu ứng chói sáng (tăng sáng toàn ảnh + vệt trắng chéo)
+def them_choi(anh):
+    """Làm sáng mạnh ảnh và thêm vệt chói chéo để mô phỏng ảnh bị chói."""
+    mang = np.asarray(anh).astype(np.float32)
+
+    # Tăng sáng nhẹ toàn ảnh trước khi thêm vệt chói
+    mang = np.clip(mang * 1.05 + 8.0, 0, 255)
+
+    # Tạo vệt sáng trắng chạy chéo từ góc dưới trái lên góc trên phải
+    cao, rong = mang.shape[:2]
+    yy, xx = np.mgrid[0:cao, 0:rong].astype(np.float32)
+    x1, y1 = 0.10 * rong, 0.90 * cao
+    x2, y2 = 0.90 * rong, 0.10 * cao
+    dx, dy = x2 - x1, y2 - y1
+    khoang_cach = np.abs((xx - x1) * dy - (yy - y1) * dx) / np.hypot(dx, dy)
+    vet_choi = np.exp(-((khoang_cach / 85.0) ** 2))
+
+    # Cộng màu trắng theo vệt chói rồi cắt về khoảng 0..255
+    mang = mang + (255.0 * 0.72 * vet_choi[..., None])
+    mang = np.clip(mang, 0, 255)
+    return Image.fromarray(mang.astype(np.uint8), mode="RGB")
+
+
 # Hàm vẽ một thẻ CCCD giả lên khung ảnh
 def tao_anh_the(du_lieu, ve_qr, mau_nen):
     """Trả về ảnh PIL của thẻ CCCD giả đặt trên nền mau_nen."""
     anh = Image.new("RGB", (RONG_KHUNG, CAO_KHUNG), mau_nen)
     draw = ImageDraw.Draw(anh)
 
-    # Vẽ nền thẻ màu kem và viền bo góc
+    # Vẽ nền thẻ và viền bo góc
     x0, y0 = 50, 50
     x1, y1 = x0 + RONG_THE, y0 + CAO_THE
-    draw.rounded_rectangle((x0, y0, x1, y1), radius=26, fill=(250, 248, 242), outline=(170, 150, 110), width=3)
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=26, fill=MAU_NEN_THE, outline=(130, 112, 82), width=3)
 
     # Màu chữ
     mau_chu = (30, 30, 30)
@@ -322,10 +359,13 @@ def main():
 
             # Xử lý theo đặc điểm từng nhóm
             if nhom == "mo":
-                anh = anh.filter(ImageFilter.GaussianBlur(radius=4.5))
+                ban_kinh = BAN_KINH_MO[i - 1]
+                anh = anh.filter(ImageFilter.GaussianBlur(radius=ban_kinh))
             elif nhom == "nghieng":
                 goc = GOC_NGHIENG[i - 1]
                 anh = anh.rotate(goc, resample=Image.BICUBIC, expand=True, fillcolor=cau_hinh["nen"])
+            elif nhom == "choi":
+                anh = them_choi(anh)
             elif nhom == "thieu_goc":
                 # Cắt bỏ phần bên phải (gồm góc trên phải chứa QR) để mô phỏng ảnh thiếu góc
                 _, cao = anh.size
@@ -344,7 +384,19 @@ def main():
             co_qr_nhan = 1 if cau_hinh["ve_qr"] and nhom != "thieu_goc" else 0
 
             # Ghi chú mô tả cách tạo ảnh
-            ghi_chu = cau_hinh["ghi_chu"].format(goc=abs(goc))
+            if nhom == "mo":
+                muc_do = "nhẹ" if i <= 2 else "nặng"
+                ghi_chu = f"Ảnh mờ {muc_do} (Gaussian bán kính {ban_kinh}), không QR"
+            else:
+                ghi_chu = cau_hinh["ghi_chu"].format(goc=abs(goc))
+
+            # Cảnh báo ảnh mong đợi theo CLASSIFICATION_RULES.md
+            if nhom == "mo":
+                canh_bao = "mo"
+            elif nhom == "choi":
+                canh_bao = "qua_sang"
+            else:
+                canh_bao = ""
 
             cac_dong_nhan.append(
                 {
@@ -359,7 +411,7 @@ def main():
                     "noi_thuong_tru": du_lieu["noi_thuong_tru"],
                     "ngay_cap": du_lieu["ngay_cap"],
                     "ngay_het_han": du_lieu["ngay_het_han"],
-                    "canh_bao_anh_mong_doi": "mo" if nhom == "mo" else "",
+                    "canh_bao_anh_mong_doi": canh_bao,
                     "ghi_chu": ghi_chu,
                 }
             )
