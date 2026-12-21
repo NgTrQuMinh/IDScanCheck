@@ -1,6 +1,6 @@
 # THIẾT KẾ G1 — YÊU CẦU, DỮ LIỆU MẪU VÀ GIAO DIỆN
 
-- **Cập nhật:** 21/12/2026 (G1.01–G1.07; bổ sung bảng so sánh loại giấy tờ, 2 màn hình giao diện, nhóm ảnh `choi` và script thống kê ảnh mẫu).
+- **Cập nhật:** 21/12/2026 (G1.01–G1.07; bổ sung bảng so sánh loại giấy tờ, 2 màn hình giao diện, nhóm ảnh `choi`, nhóm ảnh quá tối `toi`, thư mục file lỗi mẫu `loi/` và script thống kê ảnh mẫu).
 - **Nguồn chuẩn nghiệp vụ:** `docs/CLASSIFICATION_RULES.md` (nếu tài liệu này ghi khác thì làm theo `CLASSIFICATION_RULES.md`).
 - **Phạm vi:** chốt yêu cầu bản đầu, danh sách trường, quy tắc 3 nhóm, phác thảo giao diện và mô tả bộ ảnh mẫu giả (`data/samples/`).
 
@@ -175,17 +175,19 @@ Giao diện gồm **2 màn hình chính**: màn hình tải ảnh và màn hình
 |---|---|---|
 | Rõ nét, chụp thẳng, đủ góc | Có | `ro_net`, `co_qr`, `khong_qr` |
 | Có QR còn đọc được | Có | `co_qr`, `nghieng` (8 ảnh) |
-| Không có QR | Có | `ro_net`, `mo`, `choi`, `khong_qr` |
+| Không có QR | Có | `ro_net`, `mo`, `choi`, `toi`, `khong_qr` |
 | Mờ nhẹ (chữ vẫn đọc được) | Có | `mo` ảnh 01–02 |
 | Mờ nặng (chữ khó đọc) | Có | `mo` ảnh 03–04 |
 | Nghiêng | Có | `nghieng` (xoay 8–14°, có QR) |
 | Chói / quá sáng | Có | `choi` (vệt chói trắng chéo + tăng sáng toàn ảnh) |
+| Quá tối | Có | `toi` (2 ảnh làm tối mạnh, độ sáng trung bình < 40) |
 | Thiếu góc / mất QR | Có | `thieu_goc` (cắt mất góc phải trên chứa QR) |
-| Quá tối, quá nhỏ (< 600 px), file hỏng, sai định dạng, > 5 MB | Chưa có trong bộ ảnh | Sẽ tạo ảnh/ file riêng khi viết test G3/G4/G10 (mong đợi `L03`, `L04`) |
+| Quá nhỏ (< 600 px), file hỏng, sai định dạng | Có | `data/samples/loi/` (3 file lỗi mẫu, không tính vào 30 ảnh mẫu) |
+| > 5 MB | Chưa có trong Git | Tạo file tạm khi chạy test G3/G10 để tránh phình repo (mong đợi `L03`) |
 
 ### Bộ ảnh mẫu hiện tại (G1.05, G1.07)
 
-- **Số lượng:** **28 ảnh** = 7 nhóm × 4 ảnh (nằm trong khoảng 20–30 ảnh); xen kẽ `.jpg` và `.png`.
+- **Số lượng:** **30 ảnh** = 7 nhóm × 4 ảnh + nhóm `toi` 2 ảnh (nằm trong khoảng 20–30 ảnh); xen kẽ `.jpg` và `.png`.
 - **Thư mục `data/samples/<nhóm>/`:**
 
 | Nhóm | Số ảnh | Có QR | Đặc điểm | Cảnh báo kỳ vọng | Mục đích |
@@ -194,36 +196,47 @@ Giao diện gồm **2 màn hình chính**: màn hình tải ảnh và màn hình
 | `mo` | 4 | Không | 2 ảnh mờ nhẹ (Gaussian bán kính 1.6) + 2 ảnh mờ nặng (bán kính 4.5) | `mo` | Kiểm tra cảnh báo ảnh mờ / `L04` (mờ nhẹ còn đọc được chữ; mờ nặng dễ thành `L02`) |
 | `nghieng` | 4 | Có | Xoay 8–14° (cả hai chiều) | — | Kiểm tra QR/tiền xử lý ảnh nghiêng |
 | `choi` | 4 | Không | Vệt chói trắng chéo + tăng sáng toàn ảnh, độ sáng trung bình > 220 | `qua_sang` | Kiểm tra cảnh báo ảnh quá sáng / `L04` |
+| `toi` | 2 | Không | Làm tối mạnh toàn ảnh (nhân độ sáng 0.16), độ sáng trung bình < 40 | `qua_toi` | Kiểm tra cảnh báo ảnh quá tối / `L04` |
 | `co_qr` | 4 | Có | Rõ nét, chụp thẳng | — | Luồng QR thành công (nguồn `qr`) |
 | `khong_qr` | 4 | Không | Rõ nét, nền xám hơi tối | — | Luồng OCR khi ảnh không có QR |
 | `thieu_goc` | 4 | Bị cắt mất | Cắt mất góc phải trên (mất cả QR) | — | Ảnh thiếu góc, QR không đọc được |
+
+- **File lỗi mẫu trong `data/samples/loi/` (không tính vào 30 ảnh mẫu, không có dòng trong `labels.csv`):**
+
+| File | Mô tả | Mong đợi khi xử lý |
+|---|---|---|
+| `anh_qua_nho.jpg` | Ảnh rõ nét thu nhỏ còn 400×265 px (< 600 px) | Cảnh báo `qua_nho` / `L04` |
+| `file_hong.jpg` | File chữ thường, không giải mã được thành ảnh | `L03` → `chua_ro` |
+| `sai_dinh_dang.bmp` | Ảnh BMP hợp lệ nhưng đuôi không thuộc `jpg/jpeg/png` | `L03` → `chua_ro` |
+| `README.md` | Ghi chú mục đích từng file lỗi | — |
 
 - **Độ sáng/độ mờ đã kiểm chứng với ngưỡng ước lượng trong `CAU_HINH`:**
   - Ảnh thường: độ sáng trung bình **176–191** (giữa khoảng tối 40 và sáng 220 nên không bị báo `qua_sang`/`qua_toi` oan); độ mờ Laplacian **~1400–3200** (> 100).
   - `mo`: độ mờ Laplacian **~12.6** (mờ nhẹ) và **~0.5** (mờ nặng), đều dưới ngưỡng 100 → cảnh báo `mo`.
   - `choi`: độ sáng trung bình **~223** (> 220) → cảnh báo `qua_sang`.
+  - `toi`: độ sáng trung bình **~30.3** (< 40) → cảnh báo `qua_toi`; Laplacian **~40** cũng dưới 100 nên khi đánh giá ảnh tối cần ưu tiên cảnh báo `qua_toi` (có thể kèm `mo` trong `canh_bao_anh`).
 - **Quy ước số CCCD trong ảnh giả:** `mã tỉnh (3) + chữ số giới tính/thế kỷ (1) + 2 số cuối năm sinh (2) + 6 số ngẫu nhiên`. Chữ số thứ 4: `0` = Nam (1900–1999), `1` = Nữ (1900–1999), `2` = Nam (2000–2099), `3` = Nữ (2000–2099) — khớp quy ước đang dùng cho `L08` (vẫn cần tự kiểm chứng với nguồn chính thức khi dùng dữ liệu thật). Các ảnh trong bộ có số CCCD **không trùng nhau** để đánh giá từng ảnh độc lập; ca trùng `L10` sẽ tạo riêng khi viết pytest.
 - **Chuỗi QR giả (7 phần, phân cách `|`):** `so_cccd||ho_ten|ddmmyyyy|gioi_tinh|noi_thuong_tru|ddmmyyyy`. Phần thứ 2 để trống (số CMND cũ bỏ qua); phần cuối là ngày cấp. Đây là định dạng tạm theo báo cáo, sẽ đối chiếu lại khi làm G3.05. Đã kiểm tra: QR đọc được 4/4 ảnh `co_qr` và 4/4 ảnh `nghieng`, nội dung giải mã khớp nhãn.
 - **Một nửa số ảnh** có thêm dòng "Có giá trị đến" (`ngay_het_han`), nửa còn lại không có (`ngay_het_han` để trống trong nhãn).
 
 ### `data/samples/labels.csv` (G1.06)
 
-File UTF-8 có BOM để mở bằng Excel đúng tiếng Việt, gồm **28 dòng** (mỗi ảnh một dòng), các cột:
+File UTF-8 có BOM để mở bằng Excel đúng tiếng Việt, gồm **30 dòng** (mỗi ảnh mẫu một dòng; không gồm các file lỗi trong `loi/`), các cột:
 
 | Cột | Ý nghĩa |
 |---|---|
 | `ten_file` | Đường dẫn tương đối từ `data/samples/`, ví dụ `co_qr/co_qr_01.jpg` |
-| `nhom` | Tên nhóm chất lượng (`ro_net`, `mo`, `nghieng`, `choi`, `co_qr`, `khong_qr`, `thieu_goc`) |
+| `nhom` | Tên nhóm chất lượng (`ro_net`, `mo`, `nghieng`, `choi`, `toi`, `co_qr`, `khong_qr`, `thieu_goc`) |
 | `co_qr` | `1` nếu QR còn nguyên và nhìn thấy được, `0` nếu không |
 | `so_cccd`, `ho_ten`, `ngay_sinh`, `gioi_tinh`, `que_quan`, `noi_thuong_tru`, `ngay_cap`, `ngay_het_han` | Đáp án đúng của thẻ giả in trên ảnh (cột trống nghĩa là không có/không in) |
-| `canh_bao_anh_mong_doi` | Cảnh báo ảnh mong đợi theo `CLASSIFICATION_RULES.md`: `mo` cho nhóm `mo`, `qua_sang` cho nhóm `choi`, còn lại để trống |
-| `ghi_chu` | Ghi chú cách tạo ảnh (ảnh mờ nhẹ/nặng, góc xoay, chói sáng, bị cắt góc, có/không QR) |
+| `canh_bao_anh_mong_doi` | Cảnh báo ảnh mong đợi theo `CLASSIFICATION_RULES.md`: `mo` cho nhóm `mo`, `qua_sang` cho nhóm `choi`, `qua_toi` cho nhóm `toi`, còn lại để trống |
+| `ghi_chu` | Ghi chú cách tạo ảnh (ảnh mờ nhẹ/nặng, góc xoay, chói sáng, quá tối, bị cắt góc, có/không QR) |
 
 ### Script và cách chạy thử (G1.06, G1.07)
 
-#### 1. `scripts/tao_anh_mau.py` — tạo cấu trúc thư mục, 28 ảnh giả và `labels.csv`
+#### 1. `scripts/tao_anh_mau.py` — tạo cấu trúc thư mục, 30 ảnh giả, file lỗi mẫu và `labels.csv`
 
-Script tự tạo `data/samples/` cùng 7 thư mục con (`ro_net`, `mo`, `nghieng`, `choi`, `co_qr`, `khong_qr`, `thieu_goc`), sinh ảnh theo đúng từng dòng chú thích tiếng Việt, rồi ghi `labels.csv`. Hạt giống ngẫu nhiên cố định nên chạy lại cho cùng kết quả.
+Script tự tạo `data/samples/` cùng 8 thư mục con (`ro_net`, `mo`, `nghieng`, `choi`, `co_qr`, `khong_qr`, `thieu_goc`, `toi`), sinh ảnh theo đúng từng dòng chú thích tiếng Việt, tạo thư mục `loi/` gồm 3 file lỗi mẫu + `README.md`, rồi ghi `labels.csv`. Hạt giống ngẫu nhiên cố định nên chạy lại cho cùng kết quả.
 
 ```powershell
 .\venv\Scripts\python.exe -X utf8 scripts\tao_anh_mau.py
@@ -232,11 +245,12 @@ Script tự tạo `data/samples/` cùng 7 thư mục con (`ro_net`, `mo`, `nghie
 **Kết quả mong đợi:**
 
 ```text
-Đã sinh 28 ảnh mẫu giả trong: D:\LAPTRINHs\Tools\IDScanCheck\data\samples
+Đã sinh 30 ảnh mẫu giả trong: D:\LAPTRINHs\Tools\IDScanCheck\data\samples
+Đã tạo 3 file lỗi mẫu trong: D:\LAPTRINHs\Tools\IDScanCheck\data\samples\loi
 Đã ghi file nhãn: D:\LAPTRINHs\Tools\IDScanCheck\data\samples\labels.csv
 ```
 
-Trong `data/samples/` sẽ có 7 thư mục, mỗi thư mục 4 file ảnh (`<nhóm>_01.jpg`, `_02.png`, `_03.jpg`, `_04.png`) và file `labels.csv` 28 dòng.
+Trong `data/samples/` sẽ có 8 thư mục ảnh (7 thư mục 4 file `<nhóm>_01.jpg`, `_02.png`, `_03.jpg`, `_04.png`; riêng `toi/` có 2 file `toi_01.jpg`, `toi_02.png`), thư mục `loi/` gồm 3 file lỗi + `README.md`, và file `labels.csv` 30 dòng.
 
 #### 2. `scripts/thong_ke_anh_mau.py` — đọc `labels.csv`, in số ảnh mỗi nhóm chất lượng
 
@@ -247,7 +261,7 @@ Trong `data/samples/` sẽ có 7 thư mục, mỗi thư mục 4 file ảnh (`<nh
 **Kết quả mong đợi:**
 
 ```text
-Tổng số ảnh mẫu: 28
+Tổng số ảnh mẫu: 30
 
 Nhóm chất lượng   Số ảnh  Có QR
 ---------------------------------
@@ -255,15 +269,22 @@ ro_net                 4      0
 mo                     4      0
 nghieng                4      4
 choi                   4      0
+toi                    2      0
 co_qr                  4      4
 khong_qr               4      0
 thieu_goc              4      0
 ---------------------------------
-Tổng cộng             28      8
+Tổng cộng             30      8
 
 Số ảnh kỳ vọng có cảnh báo ảnh (cột canh_bao_anh_mong_doi):
   - mo: 4 ảnh
   - qua_sang: 4 ảnh
+  - qua_toi: 2 ảnh
 
-Đã kiểm tra: đủ 28 file ảnh tồn tại trong D:\LAPTRINHs\Tools\IDScanCheck\data\samples
+Đã kiểm tra: đủ 30 file ảnh tồn tại trong D:\LAPTRINHs\Tools\IDScanCheck\data\samples
+
+File lỗi mẫu trong D:\LAPTRINHs\Tools\IDScanCheck\data\samples\loi (không tính vào ảnh mẫu): 3 file
+  - anh_qua_nho.jpg
+  - file_hong.jpg
+  - sai_dinh_dang.bmp
 ```

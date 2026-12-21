@@ -20,6 +20,7 @@ CAC_THU_MUC = {
     "data/samples": "Ảnh CCCD giả và file nhãn labels.csv để thử nghiệm.",
     "tests": "Các bài kiểm thử tự động bằng pytest (sẽ viết ở G10).",
     "output": "Nơi lưu file Excel/CSV xuất ra (không đưa lên Git, đã nằm trong .gitignore).",
+    "logs": "Nơi ghi log chạy chương trình (không đưa lên Git, đã nằm trong .gitignore).",
 }
 
 # Danh sách file rỗng cần có; nếu file đã tồn tại thì giữ nguyên nội dung cũ
