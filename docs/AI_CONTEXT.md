@@ -38,10 +38,11 @@
 
 ## 4. Hiện trạng & cấu trúc thư mục
 
-- Hiện tại thư mục dự án có `docs/`, `.gitignore`, `requirements.txt`, `venv/` (không commit), `scripts/tao_anh_mau.py`, `data/samples/` (28 ảnh CCCD giả + `labels.csv`) và `.git`; nhánh `main` (mặc định trên GitHub) hiện chứa `docs/`, `.gitignore`, `requirements.txt` (đã gộp G0 theo thống nhất), **chưa có mã nguồn ứng dụng**; code ứng dụng sẽ được dựng dần từ G2 theo lộ trình (đang thực hiện trên nhánh `feat/g1-thiet-ke-du-lieu-mau`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- Hiện tại thư mục dự án có `docs/`, `.gitignore`, `requirements.txt`, `venv/` (không commit), `scripts/`, `data/samples/` (28 ảnh CCCD giả + `labels.csv`), khung code `app/`, `core/`, `tests/`, `config.py`, `main.py` (từ G2) và `.git`. Nhánh `main` (mặc định trên GitHub) đang có G0 + G1; G2 đang nằm trên nhánh `feat/g2-khung-du-an` (chưa gộp vào `main`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- G2 (21/12/2026) đã xong: tạo cấu trúc thư mục + file rỗng bằng `scripts/tao_cau_truc.py` (chạy lại không ghi đè); `core/models.py` (`BanGhi` dataclass 18 trường + `LyDo` dict 3 khóa + `tao_ly_do()` + `to_dict()`); `config.py` (`NGUONG_TIN_CAY_OCR = 0.8`, `TRUONG_BAT_BUOC`, `DUNG_LUONG_TOI_DA_MB = 5`, `DINH_DANG_ANH_CHO_PHEP`, `CAU_HINH` đúng đặc tả, `TEN_NHOM`, `MAU_NHOM`); `core/logger.py` (`che_so()` → `********1234`, `BoLocCheSo` che mọi dãy 12 chữ số trong msg/args, `cau_hinh_logger()` ghi `logs/app.log` UTF-8 xoay vòng); `core/pipeline.py` có stub `process_file()` trả dữ liệu giả; `main.py` nhận 1+ đường dẫn ảnh, in kết quả đẹp; hướng dẫn chạy thử ở `docs/HUONG_DAN_G2.md`.
 - G1 (21/12/2026) đã xong: tài liệu chốt yêu cầu + bảng so sánh loại giấy tờ + danh sách trường + tóm tắt quy tắc 3 nhóm + phác thảo 2 màn hình giao diện + hướng dẫn tạo/che ảnh ở `docs/THIET_KE_G1.md`; bộ ảnh mẫu giả sinh bằng `scripts/tao_anh_mau.py` gồm 28 ảnh (7 nhóm × 4 ảnh: `ro_net`, `mo`, `nghieng`, `choi`, `co_qr`, `khong_qr`, `thieu_goc`) kèm `data/samples/labels.csv` (UTF-8 BOM, 13 cột, 28 dòng, số CCCD giả không trùng nhau, đúng quy ước L08). Ảnh thường có độ sáng trung bình 176–191 (không vượt ngưỡng 220); `mo` có 2 ảnh mờ nhẹ (Laplacian ~12.6, chữ còn đọc được) + 2 ảnh mờ nặng (~0.5); `choi` có vệt chói chéo, độ sáng ~223 (>220 → cảnh báo `qua_sang`). QR đọc được 4/4 ở `co_qr` và 4/4 ở `nghieng`; ảnh `thieu_goc` bị cắt mất QR. Chạy lại bộ ảnh: `.\venv\Scripts\python.exe -X utf8 scripts\tao_anh_mau.py`; xem thống kê số ảnh mỗi nhóm: `.\venv\Scripts\python.exe -X utf8 scripts\thong_ke_anh_mau.py` (hạt giống cố định).
 - `.gitignore` ở gốc dự án (G0.04, 21/12/2026) bỏ qua: `venv/`, `.venv/`, `.env` + `.env.*` (trừ `.env.example`), `data/real/`, `output/`, `logs/`, `*.log`, rác Python (`__pycache__/`, `*.py[cod]`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), `*.xlsx`/`*.csv` kết quả (trừ `docs/*.xlsx` và `data/samples/labels.csv`), file tạm `~$*.xlsx`, `*.tmp`, `Thumbs.db`, `desktop.ini`.
-- Đã có repo Git local + `origin` `https://github.com/NgTrQuMinh/IDScanCheck.git`; `main` chứa tài liệu, nhánh làm việc hiện tại là `feat/g0-chuan-bi` (không tạo lại `git init`).
+- Đã có repo Git local + `origin` `https://github.com/NgTrQuMinh/IDScanCheck.git`; `main` chứa tài liệu + G0 + G1, nhánh làm việc hiện tại là `feat/g2-khung-du-an` (không tạo lại `git init`).
 - Nếu sau này có nhánh Git chứa code tham chiếu (ví dụ `beta`), có thể xem/lấy file từ nhánh đó để tham khảo, nhưng **không sửa trực tiếp lên nhánh đó**; mọi thay đổi mới làm trên nhánh `feat/...` tách từ `main`.
 
 Cấu trúc thư mục đích (chi tiết ở báo cáo phân tích mục 4.2):
@@ -97,7 +98,7 @@ python -m venv venv
 .\venv\Scripts\python.exe -X utf8 -m pytest -q
 .\venv\Scripts\python.exe -m compileall -q config.py core app main.py scripts tests
 .\venv\Scripts\python.exe -m streamlit run app\app.py
-.\venv\Scripts\python.exe -X utf8 main.py data\samples
+.\venv\Scripts\python.exe -X utf8 main.py data\samples\co_qr\co_qr_01.jpg
 ```
 
 - `requirements.txt` (G0.05, 21/12/2026) ghim 11 gói và đã cài đầy đủ vào `venv` (đúng phiên bản, `pip check` sạch, import OK; đã thử giải mã QR bằng pyzbar thành công; `paddleocr` import OK khi đã tắt MKLDNN):
