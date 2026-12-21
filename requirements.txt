@@ -1,0 +1,29 @@
+﻿# ================================================================
+# requirements.txt — IDScanCheck (Windows, Python 3.10)
+# Mục đích: ghim đúng phiên bản các thư viện để máy nào cũng cài giống nhau.
+# Cách cài (đứng tại thư mục gốc IDScanCheck, dùng Python trong venv):
+#   .\venv\Scripts\python.exe -m pip install -r requirements.txt
+# Quy ước: "ten==phienban" = ghim đúng phiên bản; phần sau dấu # là ghi chú.
+# Lưu ý: KHÔNG cài thêm opencv-python vì trùng chức năng với opencv-contrib-python.
+# ================================================================
+
+# --- Giao diện web ---
+streamlit==1.65.0                   # Giao diện web chạy trên trình duyệt
+
+# --- Đọc ảnh và mã QR ---
+opencv-contrib-python==4.10.0.84    # OpenCV bản mở rộng (xử lý ảnh, QR); thay cho opencv-python
+numpy==2.2.6                        # Mảng số học, dùng chung cho OpenCV và PaddleOCR
+pillow==12.3.0                      # Đọc và xử lý ảnh (PIL)
+pyzbar==0.1.9                       # Đọc mã QR; bản Windows đã kèm libzbar-64.dll (không cần cài zbar riêng)
+
+# --- OCR (đọc chữ trên ảnh CCCD) ---
+paddlepaddle==3.3.1                 # Bộ máy AI của Paddle (bản CPU cho Windows)
+paddleocr==3.8.0                    # Đọc chữ tiếng Việt bằng PaddleOCR
+
+# --- Xử lý bảng dữ liệu và xuất file ---
+pandas==2.3.3                       # Bảng dữ liệu
+openpyxl==3.1.5                     # Đọc/ghi file Excel .xlsx
+
+# --- Cấu hình và kiểm thử ---
+python-dotenv==1.2.4                # Đọc biến môi trường từ file .env (API key...)
+pytest==9.2.0                       # Chạy kiểm thử tự động
