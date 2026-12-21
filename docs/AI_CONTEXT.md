@@ -75,7 +75,8 @@ IDScanCheck/
 ## 5. Môi trường & lệnh chạy trên máy người dùng
 
 - Windows 10/11, **Python 3.10.11** tại `C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe`.
-- Trong PowerShell, `python` có thể trỏ stub Microsoft Store → luôn dùng đường dẫn đầy đủ hoặc `.\venv\Scripts\python.exe`.
+- Đã kiểm tra 21/12/2026 (G0.01): `python --version`, `py --version`, `py -3.10 --version` đều trả `Python 3.10.11`; thư mục `Python310` đứng trước stub `WindowsApps` trong PATH nên lệnh `python` chạy đúng.
+- Nếu sau này PowerShell trỏ stub Microsoft Store (`WindowsApps\python.exe`) hoặc gặp lỗi lạ: dùng đường dẫn đầy đủ `& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe"`, `py -3.10`, hoặc `.\venv\Scripts\python.exe`.
 - Tạo môi trường ảo & cài thư viện:
 
 ```powershell
