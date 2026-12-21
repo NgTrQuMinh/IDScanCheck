@@ -38,7 +38,9 @@
 
 ## 4. Hiện trạng & cấu trúc thư mục
 
-- Hiện tại thư mục dự án có `docs/` và `.git`; nhánh `main` (mặc định trên GitHub) **chỉ chứa `docs/`**, các thư mục con `G0…G13`, `Image` đang trống. **Chưa có mã nguồn**; code sẽ được dựng dần từ G0 theo lộ trình (đang thực hiện trên nhánh `feat/g0-chuan-bi`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- Hiện tại thư mục dự án có `docs/`, `.gitignore` và `.git`; nhánh `main` (mặc định trên GitHub) **chỉ chứa `docs/`**, các thư mục con `G0…G13`, `Image` đang trống. **Chưa có mã nguồn**; code sẽ được dựng dần từ G0 theo lộ trình (đang thực hiện trên nhánh `feat/g0-chuan-bi`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- `.gitignore` ở gốc dự án (G0.04, 21/12/2026) bỏ qua: `venv/`, `.venv/`, `.env` + `.env.*` (trừ `.env.example`), `data/real/`, `output/`, `logs/`, `*.log`, rác Python (`__pycache__/`, `*.py[cod]`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), `*.xlsx`/`*.csv` kết quả (trừ `docs/*.xlsx` và `data/samples/labels.csv`), file tạm `~$*.xlsx`, `*.tmp`, `Thumbs.db`, `desktop.ini`.
+- Đã có repo Git local + `origin` `https://github.com/NgTrQuMinh/IDScanCheck.git`; `main` chứa tài liệu, nhánh làm việc hiện tại là `feat/g0-chuan-bi` (không tạo lại `git init`).
 - Nếu sau này có nhánh Git chứa code tham chiếu (ví dụ `beta`), có thể xem/lấy file từ nhánh đó để tham khảo, nhưng **không sửa trực tiếp lên nhánh đó**; mọi thay đổi mới làm trên nhánh `feat/...` tách từ `main`.
 
 Cấu trúc thư mục đích (chi tiết ở báo cáo phân tích mục 4.2):
