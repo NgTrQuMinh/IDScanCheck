@@ -1,7 +1,7 @@
 # LỘ TRÌNH CÔNG VIỆC — BẢN ĐỌC NHANH CHO AI
 
 - **Nguồn:** `docs/lo_trinh_tool_giay_to_ban_ca_nhan.xlsx` (sheet `Công việc`), xuất ngày 21/12/2026.
-- **Quy mô:** 86 việc bắt buộc + 13 việc tùy chọn. **Trạng thái hiện tại (21/12/2026):** G0.01, G0.02, G0.03, G0.04, G0.05 đã **Hoàn thành**; các việc còn lại "Chưa làm" (hoặc "Đang làm" nếu đã đổi trong Excel).
+- **Quy mô:** 86 việc bắt buộc + 13 việc tùy chọn. **Trạng thái hiện tại (21/12/2026):** G0.01, G0.02, G0.03, G0.04, G0.05, G1.01, G1.02, G1.03, G1.04, G1.05, G1.06, G1.07 đã **Hoàn thành**; các việc còn lại "Chưa làm" (hoặc "Đang làm" nếu đã đổi trong Excel). G0.06–G0.08 (API key AI) là việc tùy chọn, bỏ qua ở bản đầu.
 - **Cách dùng:** file này để AI đọc nhanh danh sách đầu việc. Nội dung chi tiết (Cách làm / Prompt mẫu cho AI) vẫn lấy từ cột tương ứng trong Excel; prompt khởi đầu và mẫu dán ở `docs/PROMPT_CHO_AI.md`.
 - **Thứ tự làm:** G0 → G1 → G2 → G3 → G4 → G5 → G7 → G8 → G9 → G10 → G11 → G12; **G6 (AI) và G13 (mở rộng)** làm sau, là việc tùy chọn.
 - **Trạng thái trong file này** là ảnh chụp lúc xuất/cập nhật. Khi hoàn thành việc, cập nhật cột `Trạng thái` trong Excel (và ghi chú ngày/ghi chú nếu cần), sau đó cập nhật dòng tương ứng trong file này.
@@ -29,13 +29,13 @@ Số việc bắt buộc: **7** | Tổng số việc: **7**
 
 | Mã | Nhóm việc | Công việc | Ưu tiên | Giờ | Trạng thái |
 |---|---|---|---|---|---|
-| G1.01 | Yêu cầu | Chốt loại giấy tờ hỗ trợ ở bản đầu | Cao | 1 | Chưa làm |
-| G1.02 | Yêu cầu | Chốt danh sách trường và tên biến thống nhất | Cao | 1 | Chưa làm |
-| G1.03 | Yêu cầu | Chốt quy tắc phân 3 nhóm: Chắc chắn / Cần xem lại / Chưa rõ | Cao | 1.5 | Chưa làm |
-| G1.04 | Yêu cầu | Phác thảo giao diện (giấy hoặc Figma) | Trung bình | 1.5 | Chưa làm |
-| G1.05 | Dữ liệu mẫu | Thu thập 20 đến 30 ảnh giấy tờ mẫu | Cao | 2 | Chưa làm |
-| G1.06 | Dữ liệu mẫu | Gắn nhãn đáp án đúng cho từng ảnh (labels.csv) | Cao | 2 | Chưa làm |
-| G1.07 | Dữ liệu mẫu | Chia ảnh theo nhóm chất lượng | Trung bình | 0.5 | Chưa làm |
+| G1.01 | Yêu cầu | Chốt loại giấy tờ hỗ trợ ở bản đầu | Cao | 1 | Hoàn thành |
+| G1.02 | Yêu cầu | Chốt danh sách trường và tên biến thống nhất | Cao | 1 | Hoàn thành |
+| G1.03 | Yêu cầu | Chốt quy tắc phân 3 nhóm: Chắc chắn / Cần xem lại / Chưa rõ | Cao | 1.5 | Hoàn thành |
+| G1.04 | Yêu cầu | Phác thảo giao diện (giấy hoặc Figma) | Trung bình | 1.5 | Hoàn thành |
+| G1.05 | Dữ liệu mẫu | Thu thập 20 đến 30 ảnh giấy tờ mẫu | Cao | 2 | Hoàn thành |
+| G1.06 | Dữ liệu mẫu | Gắn nhãn đáp án đúng cho từng ảnh (labels.csv) | Cao | 2 | Hoàn thành |
+| G1.07 | Dữ liệu mẫu | Chia ảnh theo nhóm chất lượng | Trung bình | 0.5 | Hoàn thành |
 
 ## G2. Khung dự án
 
