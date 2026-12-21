@@ -1,0 +1,46 @@
+# ============================================================
+# .gitignore — IDScanCheck
+# Mục đích: không đưa dữ liệu nhạy cảm, môi trường ảo và kết quả
+# chạy thử lên Git. Mỗi dòng bên dưới là một quy tắc Git sẽ bỏ qua.
+# ============================================================
+
+# --- Môi trường ảo Python (tạo lại bằng: python -m venv venv) ---
+venv/
+.venv/
+
+# --- Bí mật: không bao giờ commit API key, mật khẩu ---
+# Bỏ qua file .env và mọi biến thể .env.local, .env.production, ...
+.env
+.env.*
+# Ngoại lệ: file mẫu (chỉ ghi tên biến, không có giá trị thật) được phép commit
+!.env.example
+
+# --- Dữ liệu thật của người dùng: ảnh CCCD thật, file đầu vào thật ---
+data/real/
+# Ghi chú: data/samples/ được phép commit (ảnh CCCD giả + labels.csv)
+
+# --- Kết quả chạy và log ---
+output/
+logs/
+*.log
+
+# --- Rác của Python (tệp biên dịch, cache) ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- File Excel/CSV kết quả ---
+*.xlsx
+*.csv
+# Ngoại lệ: file lộ trình trong docs và file nhãn mẫu giả được phép commit
+!docs/*.xlsx
+!data/samples/labels.csv
+
+# --- File tạm khi mở Excel / hệ điều hành ---
+# Đặt sau các ngoại lệ trên để file khóa ~$... của Excel trong docs vẫn bị bỏ qua
+~$*.xlsx
+*.tmp
+Thumbs.db
+desktop.ini

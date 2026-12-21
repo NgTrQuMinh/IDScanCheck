@@ -38,7 +38,9 @@
 
 ## 4. Hiện trạng & cấu trúc thư mục
 
-- Hiện tại thư mục dự án có `docs/` và `.git`; nhánh `main` (mặc định trên GitHub) **chỉ chứa `docs/`**, các thư mục con `G0…G13`, `Image` đang trống. **Chưa có mã nguồn**; code sẽ được dựng dần từ G0 theo lộ trình (đang thực hiện trên nhánh `feat/g0-chuan-bi`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- Hiện tại thư mục dự án có `docs/`, `.gitignore`, `requirements.txt`, `venv/` (không commit) và `.git`; nhánh `main` (mặc định trên GitHub) **chỉ chứa `docs/`**, các thư mục con `G0…G13`, `Image` đang trống. **Chưa có mã nguồn**; code sẽ được dựng dần từ G0 theo lộ trình (đang thực hiện trên nhánh `feat/g0-chuan-bi`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- `.gitignore` ở gốc dự án (G0.04, 21/12/2026) bỏ qua: `venv/`, `.venv/`, `.env` + `.env.*` (trừ `.env.example`), `data/real/`, `output/`, `logs/`, `*.log`, rác Python (`__pycache__/`, `*.py[cod]`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`), `*.xlsx`/`*.csv` kết quả (trừ `docs/*.xlsx` và `data/samples/labels.csv`), file tạm `~$*.xlsx`, `*.tmp`, `Thumbs.db`, `desktop.ini`.
+- Đã có repo Git local + `origin` `https://github.com/NgTrQuMinh/IDScanCheck.git`; `main` chứa tài liệu, nhánh làm việc hiện tại là `feat/g0-chuan-bi` (không tạo lại `git init`).
 - Nếu sau này có nhánh Git chứa code tham chiếu (ví dụ `beta`), có thể xem/lấy file từ nhánh đó để tham khảo, nhưng **không sửa trực tiếp lên nhánh đó**; mọi thay đổi mới làm trên nhánh `feat/...` tách từ `main`.
 
 Cấu trúc thư mục đích (chi tiết ở báo cáo phân tích mục 4.2):
@@ -78,10 +80,13 @@ IDScanCheck/
 - Đã kiểm tra 21/12/2026 (G0.01): `python --version`, `py --version`, `py -3.10 --version` đều trả `Python 3.10.11`; thư mục `Python310` đứng trước stub `WindowsApps` trong PATH nên lệnh `python` chạy đúng.
 - Nếu sau này PowerShell trỏ stub Microsoft Store (`WindowsApps\python.exe`) hoặc gặp lỗi lạ: dùng đường dẫn đầy đủ `& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe"`, `py -3.10`, hoặc `.\venv\Scripts\python.exe`.
 - Đã kiểm tra 21/12/2026 (G0.02): **VS Code 1.151.1** tại `C:\Users\nguye\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd`; đã cài các extension Python: `ms-python.python@2026.14.0`, `ms-python.vscode-pylance@2026.4.1`, `ms-python.debugpy@2026.6.0` (kèm `donjayamanne.python-extension-pack`, `donjayamanne.python-environment-manager`, `ms-python.vscode-python-envs`, `kevinrose.vsc-python-indent`).
-- Tạo môi trường ảo & cài thư viện:
+- Đã tạo môi trường ảo (G0.03, 21/12/2026): `venv\` (Python 3.10.11, pip 23.0.1). Kích hoạt trong PowerShell bằng `. .\venv\Scripts\Activate.ps1`; sau khi kích hoạt, `python` trỏ `venv\Scripts\python.exe`. Đã cài thử `requests 2.34.2` trong venv và import thành công (chỉ để kiểm chứng venv).
+- Nếu gặp lỗi `running scripts is disabled on this system`: do PowerShell ExecutionPolicy đang chặn script. Cách xử lý: chạy `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned` rồi chọn `Y`, mở lại PowerShell; hoặc không đổi policy thì gọi trực tiếp `.\venv\Scripts\python.exe` / `.\venv\Scripts\pip.exe`.
+- Tạo môi trường ảo & cài thư viện (nếu cần tạo lại):
 
 ```powershell
-& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe" -m venv venv
+python -m venv venv
+. .\venv\Scripts\Activate.ps1
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
@@ -94,14 +99,16 @@ IDScanCheck/
 .\venv\Scripts\python.exe -X utf8 main.py data\samples
 ```
 
-- Bộ thư viện đã từng chạy ổn với Python 3.10 (dùng để pin trong `requirements.txt`):
+- `requirements.txt` (G0.05, 21/12/2026) ghim 11 gói và đã cài đầy đủ vào `venv` (đúng phiên bản, `pip check` sạch, import OK; đã thử giải mã QR bằng pyzbar thành công; `paddleocr` import OK khi đã tắt MKLDNN):
   `streamlit==1.65.0`, `opencv-contrib-python==4.10.0.84`, `numpy==2.2.6`, `pillow==12.3.0`,
   `pyzbar==0.1.9`, `paddlepaddle==3.3.1`, `paddleocr==3.8.0`, `pandas==2.3.3`,
   `openpyxl==3.1.5`, `python-dotenv==1.2.4`, `pytest==9.2.0`.
-  Không cài thêm `opencv-python` (dùng `opencv-contrib-python`).
+  Không cài thêm `opencv-python` (dùng `opencv-contrib-python`); Excel lộ trình ghi `opencv-python` là cách ghi cũ, bản chuẩn theo tài liệu là `opencv-contrib-python`.
+- `pyzbar` trên Windows: bản wheel `pyzbar==0.1.9` đã kèm `libzbar-64.dll`, không cần cài zbar riêng (chỉ dùng Python 64-bit). Trong venv còn `requests 2.34.2` (cài thử ở G0.03, cũng là phụ thuộc của `streamlit`), không ghi trong `requirements.txt`.
 
 ### Lưu ý kỹ thuật quan trọng (tránh lỗi đã gặp)
 
+- **`requirements.txt` phải lưu UTF-8 có BOM** (3 byte đầu `EF BB BF`): pip 23.0.1 trên Windows nếu thiếu BOM sẽ báo `UnicodeDecodeError: 'charmap' codec can't decode byte ...` khi đọc chú thích tiếng Việt. Nếu sửa file bằng công cụ làm mất BOM, thêm lại BOM hoặc nâng cấp pip.
 - **PaddleOCR trên Windows CPU:** đặt `os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "False")` **trước khi import `paddleocr`** để tránh lỗi oneDNN/MKLDNN (`ConvertPirAttribute2RuntimeAttribute`). Không import PaddleOCR ở top-level của module dùng chung (chỉ khởi tạo khi thực sự cần OCR).
 - **Đường dẫn tiếng Việt có dấu:** đọc ảnh bằng `np.fromfile` + `cv2.imdecode`, **không dùng `cv2.imread`**.
 - **Streamlit 1.65:** dùng `width="stretch"` thay cho `use_container_width` (tham số cũ bị deprecated); giới hạn upload 5 MB đặt trong `.streamlit/config.toml` (`maxUploadSize = 5`).
