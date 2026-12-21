@@ -117,8 +117,12 @@ def cau_hinh_logger(
     handler.setFormatter(
         logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
     )
+    # Gắn bộ lọc che số CCCD vào logger để MỌI handler sau này đều nhận bản ghi đã che
+    bo_loc = BoLocCheSo()
+    logger.addFilter(bo_loc)
+
     # Gắn bộ lọc che số CCCD vào handler để MỌI dòng ghi ra file đều được lọc
-    handler.addFilter(BoLocCheSo())
+    handler.addFilter(bo_loc)
 
     # Gắn handler vào logger
     logger.addHandler(handler)
