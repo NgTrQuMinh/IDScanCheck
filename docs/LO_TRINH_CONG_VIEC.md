@@ -1,7 +1,7 @@
 # LỘ TRÌNH CÔNG VIỆC — BẢN ĐỌC NHANH CHO AI
 
 - **Nguồn:** `docs/lo_trinh_tool_giay_to_ban_ca_nhan.xlsx` (sheet `Công việc`), xuất ngày 21/12/2026.
-- **Quy mô:** 86 việc bắt buộc + 13 việc tùy chọn. **Trạng thái hiện tại (21/12/2026):** G0.01, G0.02, G0.03, G0.04, G0.05, G1.01, G1.02, G1.03, G1.04, G1.05, G1.06, G1.07 đã **Hoàn thành**; các việc còn lại "Chưa làm" (hoặc "Đang làm" nếu đã đổi trong Excel). G0.06–G0.08 (API key AI) là việc tùy chọn, bỏ qua ở bản đầu.
+- **Quy mô:** 86 việc bắt buộc + 13 việc tùy chọn. **Trạng thái hiện tại (21/12/2026):** G0.01–G0.05, G1.01–G1.07, G2.01–G2.05 đã **Hoàn thành**; các việc còn lại "Chưa làm" (hoặc "Đang làm" nếu đã đổi trong Excel). G0.06–G0.08 (API key AI) là việc tùy chọn, bỏ qua ở bản đầu.
 - **Cách dùng:** file này để AI đọc nhanh danh sách đầu việc. Nội dung chi tiết (Cách làm / Prompt mẫu cho AI) vẫn lấy từ cột tương ứng trong Excel; prompt khởi đầu và mẫu dán ở `docs/PROMPT_CHO_AI.md`.
 - **Thứ tự làm:** G0 → G1 → G2 → G3 → G4 → G5 → G7 → G8 → G9 → G10 → G11 → G12; **G6 (AI) và G13 (mở rộng)** làm sau, là việc tùy chọn.
 - **Trạng thái trong file này** là ảnh chụp lúc xuất/cập nhật. Khi hoàn thành việc, cập nhật cột `Trạng thái` trong Excel (và ghi chú ngày/ghi chú nếu cần), sau đó cập nhật dòng tương ứng trong file này.
@@ -43,11 +43,11 @@ Số việc bắt buộc: **5** | Tổng số việc: **5**
 
 | Mã | Nhóm việc | Công việc | Ưu tiên | Giờ | Trạng thái |
 |---|---|---|---|---|---|
-| G2.01 | Cấu trúc | Tạo cấu trúc thư mục và file rỗng | Cao | 0.5 | Chưa làm |
-| G2.02 | Cấu trúc | Viết mô hình dữ liệu BanGhi | Cao | 1.5 | Chưa làm |
-| G2.03 | Cấu trúc | Viết file cấu hình config.py | Cao | 1 | Chưa làm |
-| G2.04 | Cấu trúc | Viết logger che số CCCD | Trung bình | 1.5 | Chưa làm |
-| G2.05 | Cấu trúc | Viết main.py chạy thử bằng dòng lệnh | Trung bình | 1 | Chưa làm |
+| G2.01 | Cấu trúc | Tạo cấu trúc thư mục và file rỗng | Cao | 0.5 | Hoàn thành |
+| G2.02 | Cấu trúc | Viết mô hình dữ liệu BanGhi | Cao | 1.5 | Hoàn thành |
+| G2.03 | Cấu trúc | Viết file cấu hình config.py | Cao | 1 | Hoàn thành |
+| G2.04 | Cấu trúc | Viết logger che số CCCD | Trung bình | 1.5 | Hoàn thành |
+| G2.05 | Cấu trúc | Viết main.py chạy thử bằng dòng lệnh | Trung bình | 1 | Hoàn thành |
 
 ## G3. Quét QR CCCD
 
