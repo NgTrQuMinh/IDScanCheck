@@ -38,7 +38,7 @@
 
 ## 4. Hiện trạng & cấu trúc thư mục
 
-- Hiện tại thư mục dự án **chỉ có `docs/`** (các thư mục con `G0…G13`, `Image` đang trống); **chưa có mã nguồn, chưa có `.git` local**; repo GitHub `NgTrQuMinh/IDScanCheck` đang trống. Code sẽ được dựng dần từ G0 theo lộ trình. Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
+- Hiện tại thư mục dự án có `docs/` và `.git`; nhánh `main` (mặc định trên GitHub) **chỉ chứa `docs/`**, các thư mục con `G0…G13`, `Image` đang trống. **Chưa có mã nguồn**; code sẽ được dựng dần từ G0 theo lộ trình (đang thực hiện trên nhánh `feat/g0-chuan-bi`). Danh sách việc đọc nhanh ở `docs/LO_TRINH_CONG_VIEC.md`.
 - Nếu sau này có nhánh Git chứa code tham chiếu (ví dụ `beta`), có thể xem/lấy file từ nhánh đó để tham khảo, nhưng **không sửa trực tiếp lên nhánh đó**; mọi thay đổi mới làm trên nhánh `feat/...` tách từ `main`.
 
 Cấu trúc thư mục đích (chi tiết ở báo cáo phân tích mục 4.2):
@@ -75,7 +75,9 @@ IDScanCheck/
 ## 5. Môi trường & lệnh chạy trên máy người dùng
 
 - Windows 10/11, **Python 3.10.11** tại `C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe`.
-- Trong PowerShell, `python` có thể trỏ stub Microsoft Store → luôn dùng đường dẫn đầy đủ hoặc `.\venv\Scripts\python.exe`.
+- Đã kiểm tra 21/12/2026 (G0.01): `python --version`, `py --version`, `py -3.10 --version` đều trả `Python 3.10.11`; thư mục `Python310` đứng trước stub `WindowsApps` trong PATH nên lệnh `python` chạy đúng.
+- Nếu sau này PowerShell trỏ stub Microsoft Store (`WindowsApps\python.exe`) hoặc gặp lỗi lạ: dùng đường dẫn đầy đủ `& "C:\Users\nguye\AppData\Local\Programs\Python\Python310\python.exe"`, `py -3.10`, hoặc `.\venv\Scripts\python.exe`.
+- Đã kiểm tra 21/12/2026 (G0.02): **VS Code 1.151.1** tại `C:\Users\nguye\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd`; đã cài các extension Python: `ms-python.python@2026.14.0`, `ms-python.vscode-pylance@2026.4.1`, `ms-python.debugpy@2026.6.0` (kèm `donjayamanne.python-extension-pack`, `donjayamanne.python-environment-manager`, `ms-python.vscode-python-envs`, `kevinrose.vsc-python-indent`).
 - Tạo môi trường ảo & cài thư viện:
 
 ```powershell
