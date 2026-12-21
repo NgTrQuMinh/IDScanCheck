@@ -9,8 +9,10 @@ Hiện process_file() còn trả dữ liệu giả; sang G7 sẽ thay bằng x�
 """
 
 import sys
+from pathlib import Path
 
 from config import MAU_NHOM, TEN_NHOM
+from core.logger import cau_hinh_logger
 from core.pipeline import process_file
 
 # Danh sách trường hiển thị theo thứ tự, kèm nhãn tiếng Việt có dấu
@@ -68,11 +70,31 @@ def main():
         print("Ví dụ:     python main.py data\\samples\\co_qr\\co_qr_01.jpg")
         sys.exit(1)
 
+    # Khởi tạo logger ghi ra logs/app.log (số CCCD đầy đủ tự bị bộ lọc che)
+    logger = cau_hinh_logger()
+
     # Lặp qua từng đường dẫn ảnh người dùng truyền vào
     for duong_dan in sys.argv[1:]:
+        # Kiểm tra file ảnh có tồn tại thật trên đĩa không trước khi xử lý
+        if not Path(duong_dan).is_file():
+            print(f"Không tìm thấy file ảnh: {duong_dan}")
+            logger.warning("Không tìm thấy file ảnh: %s", duong_dan)
+            continue
+
+        # Ghi log bắt đầu xử lý (chỉ tên file, không ghi dữ liệu nhạy cảm)
+        logger.info("Bắt đầu xử lý ảnh: %s", duong_dan)
+
         # Gọi hàm xử lý (hiện là bản giả) và in kết quả
         ban_ghi = process_file(duong_dan)
         in_ban_ghi(ban_ghi)
+
+        # Ghi log kết quả: tên file, trạng thái, mã lý do (không ghi số CCCD)
+        logger.info(
+            "Đã xử lý %s: trạng thái=%s, mã lý do=%s",
+            ban_ghi.ten_file,
+            ban_ghi.trang_thai,
+            [ly_do["ma"] for ly_do in ban_ghi.ly_do],
+        )
 
 
 # Chỉ chạy hàm main khi gọi file trực tiếp bằng dòng lệnh

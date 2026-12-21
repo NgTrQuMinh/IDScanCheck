@@ -1,7 +1,7 @@
 # HƯỚNG DẪN G2 — KHUNG DỰ ÁN
 
 - **Ngày:** 21/12/2026
-- **Nhánh:** `feat/g2-khung-du-an`
+- **Nhánh:** `feat/g2-khung-du-an` (đã gộp vào `main`); phần bổ sung nhỏ nối logger/kiểm tra file ở nhánh `feat/bo-sung-g0-g2`.
 - **Việc đã làm:** G2.01–G2.05 (tạo cấu trúc thư mục, `BanGhi`, `config.py`, logger che số CCCD, `main.py` chạy thử bằng dòng lệnh).
 - **Lưu ý:** `main.py` hiện gọi `process_file()` bản tạm trong `core/pipeline.py` (trả dữ liệu giả). Sang G7 sẽ thay bằng pipeline thật mà không phải sửa `main.py`.
 
@@ -18,7 +18,7 @@
 | `data/samples/` | Ảnh CCCD giả và file nhãn `labels.csv` để thử nghiệm (được phép commit). |
 | `tests/` | Các bài kiểm thử tự động bằng pytest (viết ở G10). |
 | `output/` | Nơi lưu file Excel/CSV xuất ra (bị `.gitignore` bỏ qua, không commit). |
-| `logs/` | Nơi ghi log chạy chương trình (bị `.gitignore` bỏ qua, tự tạo khi chạy logger). |
+| `logs/` | Nơi ghi log chạy chương trình (bị `.gitignore` bỏ qua; script tạo sẵn, logger vẫn tự tạo nếu thiếu). |
 | `scripts/` | Các script hỗ trợ: sinh ảnh mẫu, tạo cấu trúc thư mục, thống kê nhãn. |
 | `docs/` | Tài liệu dự án (đặc tả nghiệp vụ, lộ trình, hướng dẫn...). |
 
@@ -60,13 +60,14 @@
 Đã tạo thư mục: core/
 Đã tạo thư mục: tests/
 Đã tạo thư mục: output/
+Đã tạo thư mục: logs/
 Đã tạo file rỗng: app/__init__.py
 Đã tạo file rỗng: app/app.py
 Đã tạo file rỗng: core/__init__.py
 Đã tạo file rỗng: core/models.py
 ... (đủ 18 file rỗng)
 
-Tổng kết: tạo mới 4 thư mục, 18 file rỗng.
+Tổng kết: tạo mới 5 thư mục, 18 file rỗng.
 
 Vai trò các thư mục:
   - app/: Giao diện web Streamlit cho người dùng (sẽ code ở G8).
@@ -74,11 +75,12 @@ Vai trò các thư mục:
   - data/samples/: Ảnh CCCD giả và file nhãn labels.csv để thử nghiệm.
   - tests/: Các bài kiểm thử tự động bằng pytest (sẽ viết ở G10).
   - output/: Nơi lưu file Excel/CSV xuất ra (không đưa lên Git, đã nằm trong .gitignore).
+  - logs/: Nơi ghi log chạy chương trình (không đưa lên Git, đã nằm trong .gitignore).
 ```
 
-Chạy lại lần 2 sẽ thấy: `Tổng kết: tạo mới 0 thư mục, 0 file rỗng. Cấu trúc thư mục đã đầy đủ, file cũ được giữ nguyên.` — script **không ghi đè** file đã có nội dung.
+> Lưu ý: `data/samples/` đã có sẵn từ G1 nên không tính là thư mục mới tạo; nếu chạy trên thư mục trống hoàn toàn thì script tạo thêm cả `data/samples/` (6 thư mục). Chạy lại lần 2 sẽ thấy: `Tổng kết: tạo mới 0 thư mục, 0 file rỗng. Cấu trúc thư mục đã đầy đủ, file cũ được giữ nguyên.` — script **không ghi đè** file đã có nội dung.
 
-> Lưu ý: `output/` và `logs/` nằm trong `.gitignore` nên không xuất hiện trên Git; khi clone về máy khác chỉ cần chạy lại script (hoặc logger tự tạo `logs/`).
+> Lưu ý: `output/` và `logs/` nằm trong `.gitignore` nên không xuất hiện trên Git; khi clone về máy khác chỉ cần chạy lại script (logger cũng tự tạo `logs/` nếu thiếu).
 
 ---
 
@@ -136,7 +138,7 @@ Chạy lại lần 2 sẽ thấy: `Tổng kết: tạo mới 0 thư mục, 0 fil
 
 - `che_so("001090000001")` → `"********0001"` (8 dấu `*` + 4 số cuối, giữ đúng độ dài); `che_so(None)` → `"********"`.
 - `BoLocCheSo` là bộ lọc logging: mọi dãy **12 chữ số** trong tin nhắn hoặc tham số `%s` (kể cả số nguyên, dict, tuple) bị thay bằng `********1234`; dãy 11 hoặc 13 chữ số không bị thay (đúng phạm vi số CCCD 12 số).
-- `cau_hinh_logger()` tạo logger tên `idscancheck`, ghi ra `logs/app.log` (UTF-8, xoay file khi vượt ~1 MB, giữ 3 file cũ), gắn sẵn bộ lọc; gọi nhiều lần không thêm handler trùng.
+- `cau_hinh_logger()` tạo logger tên `idscancheck`, ghi ra `logs/app.log` (UTF-8, xoay file khi vượt ~1 MB, giữ 3 file cũ), gắn sẵn bộ lọc ở **cả logger lẫn handler** để sau này thêm handler khác (ví dụ in ra màn hình) vẫn không lộ số CCCD; gọi nhiều lần không thêm handler trùng.
 - `logs/` đã nằm trong `.gitignore` nên log không bị commit.
 
 **Cách chạy thử:**
@@ -164,6 +166,7 @@ Thử che_so(None): ********
 ## G2.05. `main.py` chạy thử bằng dòng lệnh
 
 - `main.py` nhận 1 hoặc nhiều đường dẫn ảnh từ tham số dòng lệnh, gọi `process_file()` trong `core/pipeline.py` rồi in kết quả gọn gàng: trường dữ liệu, nguồn, độ tin cậy, nhóm (tên + mã + màu), danh sách lý do.
+- `main.py` khởi tạo logger (`cau_hinh_logger()`) và ghi log tên file, trạng thái, mã lý do (không ghi số CCCD đầy đủ); file ảnh không tồn tại sẽ in `Không tìm thấy file ảnh: ...` rồi bỏ qua, không sập.
 - `process_file()` hiện là **bản tạm** trong `core/pipeline.py`: không đọc ảnh, luôn trả cùng một `BanGhi` giả (số CCCD giả `001090000001`, nguồn `ocr`, độ tin cậy `0.75`, trạng thái `can_xem_lai`, lý do `L05`) — chỉ để thử in kết quả. Sang G7 sẽ thay bằng pipeline thật (đọc ảnh → QR/OCR → kiểm tra → phân loại).
 - Thiếu tham số: in hướng dẫn sử dụng và thoát với mã lỗi 1 (không sập).
 
@@ -194,7 +197,7 @@ Lý do:
   - [L05] Dòng 'so_cccd' đọc chưa chắc chắn (trường: so_cccd)
 ```
 
-Có thể truyền nhiều ảnh để thử xử lý lần lượt:
+Có thể truyền nhiều ảnh để thử xử lý lần lượt (ảnh không tồn tại sẽ báo `Không tìm thấy file ảnh: ...` rồi bỏ qua):
 
 ```powershell
 .\venv\Scripts\python.exe -X utf8 main.py data\samples\co_qr\co_qr_01.jpg data\samples\choi\choi_02.png
