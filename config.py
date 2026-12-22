@@ -20,6 +20,9 @@ Cách chỉnh độ khắt khe (sửa xong lưu file là có tác dụng):
 - Muốn ảnh QR vẫn bị cảnh báo khi mờ/tối: để bat_L04_cho_qr = True (đã chốt).
   Nếu đặt False, ảnh đọc QR thành công sẽ bỏ qua cảnh báo ảnh.
 - Tạm tắt đối chiếu số CCCD với giới tính/năm sinh: đặt bat_L08 = False.
+- OCR không tự lên "Chắc chắn": đặt bat_ocr_tu_chac_chan = False (mặc định,
+  an toàn hơn vì OCR có thể sai dấu dù độ tin cậy cao); chỉ QR mới tự lên
+  "Chắc chắn", dữ liệu OCR phải được người dùng xác nhận.
 - Không tự đổi 3 cờ đã chốt khi chưa hỏi người dùng.
 
 Cách chạy thử:
@@ -84,6 +87,13 @@ CAU_HINH = {
     "bat_L08": True,
     # ĐÃ CHỐT: False để không chạy OCR khi QR đã thành công (tiết kiệm thời gian)
     "bat_doi_chieu_qr_ocr": False,
+    # G5.04: tỉ lệ chiều cao dòng trung vị để coi 2 đoạn chữ là cùng hàng
+    # (chênh lệch tâm y nhỏ hơn tỉ lệ này * chiều cao trung vị thì gom chung dòng)
+    "ti_le_lech_dong_ocr": 0.5,
+    # G5.03: False = dữ liệu OCR không tự lên "Chắc chắn", luôn "Cần xem lại"
+    # cho đến khi người dùng xác nhận; chỉ dữ liệu QR mới tự lên "Chắc chắn".
+    # (Chưa áp dụng vào code phân loại; sẽ làm ở G7.)
+    "bat_ocr_tu_chac_chan": False,
 }
 
 # Tên hiển thị (tiếng Việt có dấu) của 3 nhóm kết quả
