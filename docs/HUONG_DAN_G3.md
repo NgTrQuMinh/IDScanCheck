@@ -1,8 +1,8 @@
 # HƯỚNG DẪN G3 — QUÉT MÃ QR CCCD
 
 - **Ngày:** 22/12/2026
-- **Nhánh:** `feat/g3-quet-qr` cho G3.01–G3.02 (đã gộp vào `main` qua PR #5); `feat/g3-doc-qr` cho G3.03–G3.04.
-- **Việc đã làm:** G3.01 (kiểm tra thư viện OpenCV + pyzbar), G3.02 (`core/image_io.py` — hàm `doc_anh()`), G3.03–G3.04 (`core/qr_reader.py` — hàm `doc_qr()`).
+- **Nhánh:** `feat/g3-quet-qr` cho G3.01–G3.02 (đã gộp vào `main` qua PR #5); `feat/g3-doc-qr` cho G3.03–G3.04 (đã gộp vào `main` qua PR #6); `feat/g3-tach-du-lieu-qr` cho G3.05–G3.07.
+- **Việc đã làm:** G3.01 (kiểm tra thư viện OpenCV + pyzbar), G3.02 (`core/image_io.py` — hàm `doc_anh()`), G3.03–G3.04 (`core/qr_reader.py` — hàm `doc_qr()`), G3.05–G3.07 (`core/qr_reader.py` — hàm `tach_chuoi_qr()`, `chuyen_ngay()`, `doc_cccd_tu_qr()`).
 
 ---
 
@@ -141,6 +141,70 @@ Kiểm tra 8 ảnh QR mẫu:
 - Ảnh có 2 QR (1 mã không `|` + 1 mã có `|`) → trả mã có `|`.
 - Mô phỏng: ảnh gốc chỉ ra chuỗi không `|`, biến thể `phong_to_1_5` ra chuỗi có `|` → trả `(chuoi_co_pipe, "phong_to_1_5")` (không dừng ở dự phòng).
 - Mô phỏng: một biến thể ném lỗi → bỏ qua, thử tiếp biến thể sau.
+
+---
+
+## G3.05–G3.07. Tách chuỗi QR, chuyển ngày và tạo `BanGhi` (`core/qr_reader.py`)
+
+### G3.05 — `tach_chuoi_qr(chuoi)`
+
+- Trả về tuple `(ket_qua, ly_do)`:
+  - Thành công: `(dict, None)` với 6 khóa `so_cccd`, `ho_ten`, `ngay_sinh`, `gioi_tinh`, `noi_thuong_tru`, `ngay_cap` (bỏ phần tử thứ 2 là **số CMND cũ**).
+  - Lỗi cấu trúc: `(None, "lý do ...")` (ví dụ không phải chuỗi, chuỗi rỗng, không đúng **7 phần tử**).
+- Thứ tự 7 phần tử của QR CCCD: số CCCD `|` số CMND cũ `|` họ tên `|` ngày sinh `|` giới tính `|` nơi thường trú `|` ngày cấp.
+- Chỉ kiểm tra **cấu trúc** (đúng 7 phần tử). Mỗi phần tử được cắt khoảng trắng/xuống dòng hai đầu; **phần tử rỗng đổi thành `None`, không báo lỗi** (ví dụ ô CMND cũ để trống `||` vẫn đúng 7 phần tử) để bước kiểm tra sau gắn `L01` nếu là trường bắt buộc.
+
+### G3.06 — `chuyen_ngay(chuoi)`
+
+- Trả về tuple `(ngay, ly_do)`:
+  - Hợp lệ: `("dd/mm/yyyy", None)`.
+  - Để trống (`None` hoặc chuỗi rỗng): `(None, None)` — **không coi là lỗi** (ví dụ ngày cấp để trống).
+  - Sai: `(None, "lý do ...")` — kiểm tra đủ **8 ký tự** và **toàn chữ số ASCII `0`–`9`** trước khi gọi `datetime.strptime(..., "%d%m%Y")`; ngày không tồn tại (ví dụ `31022000`, `29022019`) trả lý do "Ngày không tồn tại".
+
+### G3.07 — `doc_cccd_tu_qr(duong_dan)`
+
+- Ghép: `doc_anh()` → `doc_qr()` → `tach_chuoi_qr()` → `chuyen_ngay()` cho `ngay_sinh` và `ngay_cap` → trả về tuple `(BanGhi, ly_do)`:
+  - Thành công: `(BanGhi, None)` với `nguon = "qr"`.
+  - Không đọc được ảnh / không có QR / tách chuỗi lỗi: `(None, lý do)`.
+- **Ngày sai không làm mất bản ghi:** nếu `chuyen_ngay` lỗi với `ngay_sinh` hoặc `ngay_cap`, hàm **giữ nguyên chuỗi gốc** trong `BanGhi` để bước kiểm tra sau (G7) gắn `L07`; chỉ trả `(None, lý do)` khi đọc ảnh/đọc QR/tách chuỗi thất bại.
+- **`do_tin_cay = None`** (và `do_tin_cay_truong = None`) cho nguồn `qr` theo `docs/CLASSIFICATION_RULES.md` (trường này chỉ có khi nguồn là `ocr` hoặc `ai`).
+- **`trang_thai`** dùng đúng giá trị mặc định của `BanGhi` trong `core/models.py` (`chua_ro`), G3.07 không tự đặt/xếp nhóm — việc phân loại để G7 làm.
+- **Log:** chỉ ghi tên file, tên biến thể đã đọc được và lý do kỹ thuật; **không ghi nội dung QR hay số CCCD**.
+
+### Cách chạy thử
+
+```powershell
+.\venv\Scripts\python.exe -X utf8 core\qr_reader.py
+```
+
+**Kết quả mong đợi (phần G3.05–G3.07):**
+
+```text
+Kiểm tra tach_chuoi_qr (3 ví dụ giả):
+  - Hợp lệ: số CCCD=046085068962, họ tên=Dương Văn An, ngày sinh=26091985, giới tính=Nam, ngày cấp=19112022
+  - Có khoảng trắng: số CCCD=046085068962, họ tên=Dương Văn An, ngày sinh=26091985, giới tính=Nam, ngày cấp=19112022
+  - Sai số phần tử (6): dữ liệu=None, lý do=Chuỗi QR phải có đúng 7 phần tử (hiện có 6)
+
+Kiểm tra chuyen_ngay (6 ca):
+  - '26091985': kết quả=26/09/1985, lý do=None -> ĐÚNG (mong đợi 26/09/1985)
+  - '19112022': kết quả=19/11/2022, lý do=None -> ĐÚNG (mong đợi 19/11/2022)
+  - '31022000': kết quả=None, lý do=Ngày không tồn tại -> ĐÚNG (mong đợi None)
+  - '29022019': kết quả=None, lý do=Ngày không tồn tại -> ĐÚNG (mong đợi None)
+  - 'abcd1234': kết quả=None, lý do=Ngày phải gồm toàn chữ số -> ĐÚNG (mong đợi None)
+  - '1234': kết quả=None, lý do=Ngày phải có đủ 8 chữ số (hiện có 4 ký tự) -> ĐÚNG (mong đợi None)
+  - ngày để trống (None): (None, None)
+
+Kiểm tra doc_cccd_tu_qr:
+  - Ảnh có QR: nguồn=qr, do_tin_cay=None, trạng thái=chua_ro, ngày sinh=26/09/1985, ngày cấp=19/11/2022
+  - Ảnh không QR: ban_ghi=None, lý do=Không đọc được mã QR trong ảnh: ro_net_01.jpg
+  - File không tồn tại: ban_ghi=None, lý do=Không đọc được file ảnh: khong_co.jpg
+```
+
+### Kiểm tra thêm (script tạm, không lưu trong dự án — tất cả đạt)
+
+- `tach_chuoi_qr`: chuỗi mẫu thật 7 phần tử ánh xạ đúng, bỏ số CMND cũ; cắt khoảng trắng/xuống dòng; các ô rỗng (`||`, `||||||`) thành `None`; chuỗi `None`/rỗng/sai kiểu/6 hoặc 8 phần tử trả `(None, lý do)`.
+- `chuyen_ngay`: ngày hợp lệ, năm nhuận `29022020`, ngày để trống (`None`, `""`, khoảng trắng) → `(None, None)`; ngày sai, thiếu số, chữ cái, chữ số Unicode (Ả Rập, full-width) đều bị từ chối có lý do.
+- `doc_cccd_tu_qr`: ảnh `co_qr_01.jpg` ra `BanGhi` đúng (`nguon="qr"`, `do_tin_cay=None`, `trang_thai="chua_ro"`, `ngay_sinh="26/09/1985"`, `ngay_cap="19/11/2022"`); ảnh không QR / file thiếu / đường dẫn `None` trả `(None, lý do)`; QR có ngày sai (`31022000`, `00000000`) **vẫn trả `BanGhi`** và giữ nguyên chuỗi gốc; QR có ô trống trả `None` ở trường đó; QR sai cấu trúc trả `(None, lý do)`; log mới chỉ có tên file + biến thể, không chứa nội dung QR hay số CCCD.
 
 ---
 
