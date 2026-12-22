@@ -57,8 +57,8 @@ Số việc bắt buộc: **8** | Tổng số việc: **8**
 |---|---|---|---|---|---|
 | G3.01 | Cài đặt | Cài opencv-python và pyzbar, kiểm tra chạy được | Cao | 1 | Hoàn thành |
 | G3.02 | Đọc QR | Hàm đọc ảnh từ đường dẫn | Cao | 1 | Hoàn thành |
-| G3.03 | Đọc QR | Hàm phát hiện và giải mã QR | Cao | 2 | Chưa làm |
-| G3.04 | Đọc QR | Thử lại QR bằng các biến thể ảnh | Trung bình | 2 | Chưa làm |
+| G3.03 | Đọc QR | Hàm phát hiện và giải mã QR | Cao | 2 | Hoàn thành |
+| G3.04 | Đọc QR | Thử lại QR bằng các biến thể ảnh | Trung bình | 2 | Hoàn thành |
 | G3.05 | Tách dữ liệu | Tách chuỗi QR theo dấu \| | Cao | 2 | Chưa làm |
 | G3.06 | Tách dữ liệu | Chuyển ngày ddmmyyyy sang dd/mm/yyyy | Cao | 1 | Chưa làm |
 | G3.07 | Tách dữ liệu | Trả kết quả thành BanGhi | Cao | 1 | Chưa làm |

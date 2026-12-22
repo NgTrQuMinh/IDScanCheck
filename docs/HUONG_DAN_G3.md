@@ -1,8 +1,8 @@
 # HƯỚNG DẪN G3 — QUÉT MÃ QR CCCD
 
 - **Ngày:** 22/12/2026
-- **Nhánh:** `feat/g3-quet-qr` (tách từ `main` sau khi gộp G0–G2)
-- **Việc đã làm:** G3.01 (kiểm tra thư viện OpenCV + pyzbar), G3.02 (`core/image_io.py` — hàm `doc_anh()`).
+- **Nhánh:** `feat/g3-quet-qr` cho G3.01–G3.02 (đã gộp vào `main` qua PR #5); `feat/g3-doc-qr` cho G3.03–G3.04.
+- **Việc đã làm:** G3.01 (kiểm tra thư viện OpenCV + pyzbar), G3.02 (`core/image_io.py` — hàm `doc_anh()`), G3.03–G3.04 (`core/qr_reader.py` — hàm `doc_qr()`).
 
 ---
 
@@ -73,6 +73,74 @@ File không tồn tại: kết quả = None (mong đợi None)
 
 - `doc_anh()` đọc được cả `data\samples\loi\anh_qua_nho.jpg` (không phải file hỏng, chỉ nhỏ 400×265) và `sai_dinh_dang.bmp` (BMP hợp lệ nhưng sai đuôi cho phép) — đúng phạm vi G3.02; các kiểm tra đó thuộc bước sau.
 - Ảnh trả về luôn có 3 kênh màu BGR, kể cả khi file gốc là ảnh xám.
+
+---
+
+## G3.03–G3.04. Hàm phát hiện và giải mã QR (`core/qr_reader.py`)
+
+> **Thay đổi so với mô tả G3.03 gốc:** mô tả G3.03 gốc ghi hàm `doc_qr(anh)` trả về **chuỗi QR hoặc `None`**. Do yêu cầu của G3.04 cần trả thêm tên biến thể đã đọc thành công để ghi log, kiểu trả về của `doc_qr(anh)` đã đổi thành **tuple `(chuoi_qr, ten_bien_the)`**:
+> - Đọc thành công: `(chuoi_qr, "goc")` hoặc `(chuoi_qr, "phong_to_1_5")` / `"phong_to_2_0"` / `"lam_net"`.
+> - Không đọc được hoặc có lỗi bất kỳ: `(None, None)`.
+
+### Cách hoạt động
+
+- Nhận `anh` là mảng numpy BGR (đầu ra của `doc_anh()`), dùng `pyzbar.pyzbar.decode` để tìm và giải mã **tất cả** mã QR có trong ảnh.
+- Nội dung QR được giải mã UTF-8 (bỏ ký tự hỏng nếu có).
+- **Ưu tiên chuỗi chứa ký tự `|`** (đúng định dạng QR CCCD). Nếu ảnh có nhiều mã QR, mã nào có `|` được ưu tiên hơn mã không có `|`.
+- **Chỉ dừng thử biến thể khi gặp chuỗi có `|`.** Chuỗi không có `|` chỉ được giữ làm **phương án dự phòng** (lấy chuỗi dự phòng đầu tiên gặp) và chỉ trả về khi đã thử hết mọi biến thể mà không có chuỗi nào chứa `|`.
+- **Không bao giờ làm sập:** ảnh `None`, mảng rỗng, sai kiểu, lỗi OpenCV/pyzbar khi tạo biến thể hay lỗi bất ngờ đều được bắt và trả `(None, None)`; lỗi được ghi vào `logs/app.log` (không ghi nội dung QR).
+- Thứ tự thử: `goc` (ảnh gốc) → `phong_to_1_5` (phóng to 1.5 lần) → `phong_to_2_0` (phóng to 2 lần) → `lam_net` (kernel làm nét). Mỗi biến thể chỉ tạo ảnh tạm trong bộ nhớ, không lưu file.
+
+### Kết quả chạy thử 8 ảnh QR mẫu (bước tinh gọn biến thể)
+
+- Chạy `doc_qr()` trên **8 ảnh có QR** trong bộ mẫu (`co_qr` 4 ảnh + `nghieng` 4 ảnh, theo `data/samples/labels.csv`): **cả 8 ảnh đều đọc được ngay ở biến thể `goc`** và đều ra chuỗi có `|` → không biến thể nào phải dùng đến trên 8 ảnh gốc.
+- Để biết biến thể nào thật sự có ích, đã thử thêm trên **bản sao bị làm khó** của chính 8 ảnh QR đó (thu nhỏ còn 40% / 35% kích thước, làm mờ Gaussian k=9 / k=11, xoay 90°/180°):
+
+| Biến thể | Cứu được ảnh khi thu nhỏ 0.4 | Thu nhỏ 0.35 | Mờ k=9 | Mờ k=11 | Xoay 90°/180° | Kết luận |
+|---|---|---|---|---|---|---|
+| `xam` (ảnh xám) | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 (gốc đọc được 8/8) | Không cứu được ảnh nào → **đã bỏ** |
+| `phong_to_1_5` | **7/8** | **4/8** | 0/8 | 0/8 | — | Giữ |
+| `phong_to_2_0` | **8/8** | **6/8** | **3/8** | 0/8 | — | Giữ |
+| `lam_net` | 0/8 | **3/8** | **8/8** | **2/8** | — | Giữ |
+| `clahe` | 0/8 | 0/8 | 0/8 | 0/8 | — | Không cứu được ảnh nào → **đã bỏ** |
+| `xoay_90` | 0/8 | 0/8 | 0/8 | 0/8 | gốc đã đọc được 8/8 | Không cần → **đã bỏ** |
+
+- Ghi chú: `xam`, `clahe`, `xoay_90` là các biến thể G3.04 gốc có nêu; sau khi kiểm tra thực tế không cứu được ảnh nào nên đã bỏ khỏi `CAC_BIEN_THE` để code gọn (pyzbar tự xử lý được ảnh xám và các hướng xoay 90°/180°). Ba biến thể `phong_to_1_5`, `phong_to_2_0`, `lam_net` được giữ vì có cứu được ảnh khi QR bị nhỏ hoặc mờ.
+
+### Cách chạy thử
+
+```powershell
+.\venv\Scripts\python.exe -X utf8 core\qr_reader.py
+```
+
+**Kết quả mong đợi:**
+
+```text
+co_qr/co_qr_01.jpg: biến thể=goc, nội dung=046085068962||Dương Văn An|26091985|Nam|Số 196 Đường Mẫu Số, Phường Mẫu Số, Thừa Thiên Huế|19112022
+nghieng/nghieng_01.jpg: biến thể=goc, nội dung=031092000027||Đặng Hữu Sơn|12121992|Nam|Số 99 Đường Số 2, Phường Mẫu Số, Hải Phòng|15062023
+ro_net/ro_net_01.jpg: (None, None)
+thieu_goc/thieu_goc_01.jpg: (None, None)
+anh=None: (None, None)
+
+Kiểm tra 8 ảnh QR mẫu:
+  - co_qr/co_qr_01.jpg: biến thể=goc, có '|'=True
+  - co_qr/co_qr_02.png: biến thể=goc, có '|'=True
+  - co_qr/co_qr_03.jpg: biến thể=goc, có '|'=True
+  - co_qr/co_qr_04.png: biến thể=goc, có '|'=True
+  - nghieng/nghieng_01.jpg: biến thể=goc, có '|'=True
+  - nghieng/nghieng_02.png: biến thể=goc, có '|'=True
+  - nghieng/nghieng_03.jpg: biến thể=goc, có '|'=True
+  - nghieng/nghieng_04.png: biến thể=goc, có '|'=True
+```
+
+### Kiểm tra thêm các quy tắc (đã chạy thử, đều đạt)
+
+- `doc_qr(None)`, mảng rỗng, sai kiểu, ảnh nhiễu không có QR, lỗi bất ngờ → `(None, None)`, không sập.
+- Ảnh 1 QR có `|` → trả ngay `(chuoi, "goc")`.
+- Ảnh 1 QR không có `|` → vẫn thử hết biến thể, không ra chuỗi có `|` thì trả chuỗi dự phòng kèm biến thể đầu tiên đọc được (ví dụ `("KHONGCO", "goc")`).
+- Ảnh có 2 QR (1 mã không `|` + 1 mã có `|`) → trả mã có `|`.
+- Mô phỏng: ảnh gốc chỉ ra chuỗi không `|`, biến thể `phong_to_1_5` ra chuỗi có `|` → trả `(chuoi_co_pipe, "phong_to_1_5")` (không dừng ở dự phòng).
+- Mô phỏng: một biến thể ném lỗi → bỏ qua, thử tiếp biến thể sau.
 
 ---
 
