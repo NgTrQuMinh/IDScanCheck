@@ -1,7 +1,7 @@
 # LỘ TRÌNH CÔNG VIỆC — BẢN ĐỌC NHANH CHO AI
 
 - **Nguồn:** `docs/lo_trinh_tool_giay_to_ban_ca_nhan.xlsx` (sheet `Công việc`), xuất ngày 21/12/2026.
-- **Quy mô:** 86 việc bắt buộc + 13 việc tùy chọn. **Trạng thái hiện tại (21/12/2026):** G0.01–G0.05, G1.01–G1.07, G2.01–G2.05 đã **Hoàn thành**; các việc còn lại "Chưa làm" (hoặc "Đang làm" nếu đã đổi trong Excel). G0.06–G0.08 (API key AI) là việc tùy chọn, bỏ qua ở bản đầu — chỉ bổ sung sẵn file mẫu `.env.example` (không có key thật) để dùng khi làm G6.
+- **Quy mô:** 86 việc bắt buộc + 13 việc tùy chọn. **Trạng thái hiện tại (22/12/2026):** G0.01–G0.05, G1.01–G1.07, G2.01–G2.05, G3.01–G3.02 đã **Hoàn thành**; các việc còn lại "Chưa làm" (hoặc "Đang làm" nếu đã đổi trong Excel). G0.06–G0.08 (API key AI) là việc tùy chọn, bỏ qua ở bản đầu — chỉ bổ sung sẵn file mẫu `.env.example` (không có key thật) để dùng khi làm G6.
 - **Cách dùng:** file này để AI đọc nhanh danh sách đầu việc. Nội dung chi tiết (Cách làm / Prompt mẫu cho AI) vẫn lấy từ cột tương ứng trong Excel; prompt khởi đầu và mẫu dán ở `docs/PROMPT_CHO_AI.md`.
 - **Thứ tự làm:** G0 → G1 → G2 → G3 → G4 → G5 → G7 → G8 → G9 → G10 → G11 → G12; **G6 (AI) và G13 (mở rộng)** làm sau, là việc tùy chọn.
 - **Trạng thái trong file này** là ảnh chụp lúc xuất/cập nhật. Khi hoàn thành việc, cập nhật cột `Trạng thái` trong Excel (và ghi chú ngày/ghi chú nếu cần), sau đó cập nhật dòng tương ứng trong file này.
@@ -55,8 +55,8 @@ Số việc bắt buộc: **8** | Tổng số việc: **8**
 
 | Mã | Nhóm việc | Công việc | Ưu tiên | Giờ | Trạng thái |
 |---|---|---|---|---|---|
-| G3.01 | Cài đặt | Cài opencv-python và pyzbar, kiểm tra chạy được | Cao | 1 | Chưa làm |
-| G3.02 | Đọc QR | Hàm đọc ảnh từ đường dẫn | Cao | 1 | Chưa làm |
+| G3.01 | Cài đặt | Cài opencv-python và pyzbar, kiểm tra chạy được | Cao | 1 | Hoàn thành |
+| G3.02 | Đọc QR | Hàm đọc ảnh từ đường dẫn | Cao | 1 | Hoàn thành |
 | G3.03 | Đọc QR | Hàm phát hiện và giải mã QR | Cao | 2 | Chưa làm |
 | G3.04 | Đọc QR | Thử lại QR bằng các biến thể ảnh | Trung bình | 2 | Chưa làm |
 | G3.05 | Tách dữ liệu | Tách chuỗi QR theo dấu \| | Cao | 2 | Chưa làm |
