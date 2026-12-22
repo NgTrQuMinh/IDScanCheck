@@ -44,3 +44,4 @@ __pycache__/
 *.tmp
 Thumbs.db
 desktop.ini
+docs/
