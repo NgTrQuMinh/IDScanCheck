@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Nhận diện và giải mã mã QR trên ảnh CCCD (G3.03 + G3.04).
+"""Nhận diện, giải mã và tách dữ liệu QR trên ảnh CCCD (G3.03 + G3.04 + G3.05 + G3.06 + G3.07).
 
 - Hàm doc_qr(anh) nhận ảnh numpy BGR (kết quả của core.image_io.doc_anh).
 - Trả về tuple (chuoi_qr, ten_bien_the):
@@ -13,10 +13,16 @@
   phóng to 1.5x, phóng to 2x, làm nét. Các biến thể ảnh xám, CLAHE, xoay 90 độ đã thử
   nhưng không cứu được ảnh nào nên đã bỏ cho gọn (chi tiết ở docs/HUONG_DAN_G3.md).
 
+- Các hàm tách dữ liệu (G3.05–G3.07):
+  - tach_chuoi_qr(chuoi): tách chuỗi QR theo dấu '|' thành dict các trường.
+  - chuyen_ngay(chuoi): đổi ngày ddmmyyyy sang dd/mm/yyyy.
+  - doc_cccd_tu_qr(duong_dan): ghép đọc ảnh -> đọc QR -> tách chuỗi -> BanGhi.
+
 Cách chạy thử:
     .\\venv\\Scripts\\python.exe -X utf8 core\\qr_reader.py
 """
 
+from datetime import datetime
 import logging
 import sys
 from pathlib import Path
@@ -32,7 +38,9 @@ if __package__ in (None, ""):
     # Thư mục gốc dự án là thư mục cha của core/
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core.image_io import doc_anh
 from core.logger import TEN_LOGGER, cau_hinh_logger
+from core.models import BanGhi
 
 # Ký tự đặc trưng của chuỗi QR CCCD (các trường cách nhau bằng dấu |)
 KY_TU_PHAN_CACH = "|"
@@ -202,10 +210,236 @@ def doc_qr(anh):
         return None, None
 
 
+# Hàm phụ: bỏ khoảng trắng/xuống dòng hai đầu một phần tử QR, rỗng thì trả None
+def _chuan_hoa_phan_tu(phan_tu):
+    """Bỏ khoảng trắng đầu cuối; phần tử rỗng đổi thành None."""
+    # strip() bỏ khoảng trắng, tab, ký tự xuống dòng ở cả hai đầu
+    phan_tu = phan_tu.strip()
+    # Phần tử rỗng nghĩa là thiếu giá trị: trả None để bước kiểm tra sau (L01) xử lý
+    if phan_tu == "":
+        return None
+    # Có dữ liệu thì giữ nguyên nội dung
+    return phan_tu
+
+
+# G3.05: tách chuỗi QR CCCD theo dấu '|' thành các trường dữ liệu
+def tach_chuoi_qr(chuoi):
+    """Tách chuỗi QR CCCD thành dict các trường, trả về (ket_qua, ly_do).
+
+    Thứ tự QR CCCD thường gặp (7 phần tử):
+    0. số CCCD | 1. số CMND cũ (bỏ) | 2. họ tên | 3. ngày sinh (ddmmyyyy)
+    | 4. giới tính | 5. nơi thường trú | 6. ngày cấp (ddmmyyyy).
+    Hàm chỉ kiểm tra cấu trúc đúng 7 phần tử; phần tử rỗng sau khi bỏ khoảng
+    trắng đổi thành None (không báo lỗi thiếu giá trị, để L01 xử lý sau).
+    """
+    # Bọc toàn bộ trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Chuỗi đầu vào phải là kiểu chuỗi ký tự
+        if not isinstance(chuoi, str):
+            # Trả lỗi có kiểm soát khi đầu vào không phải chuỗi
+            return None, "Dữ liệu QR không phải chuỗi"
+
+        # Chuỗi rỗng hoặc chỉ có khoảng trắng thì không có gì để tách
+        if chuoi.strip() == "":
+            # Trả lỗi có kiểm soát
+            return None, "Chuỗi QR rỗng"
+
+        # Tách chuỗi theo dấu '|' thành danh sách các phần tử
+        cac_phan_tu = chuoi.split(KY_TU_PHAN_CACH)
+
+        # QR CCCD phải có đúng 7 phần tử (kể cả phần tử rỗng như ô CMND cũ)
+        if len(cac_phan_tu) != 7:
+            # Trả lỗi nêu rõ số phần tử thực tế đếm được
+            return None, f"Chuỗi QR phải có đúng 7 phần tử (hiện có {len(cac_phan_tu)})"
+
+        # Bỏ khoảng trắng/xuống dòng hai đầu từng phần tử; phần tử rỗng thành None
+        cac_phan_tu = [_chuan_hoa_phan_tu(phan_tu) for phan_tu in cac_phan_tu]
+
+        # Ánh xạ các phần tử vào tên trường; bỏ phần tử thứ 2 (số CMND cũ)
+        ket_qua = {
+            "so_cccd": cac_phan_tu[0],          # Số CCCD 12 chữ số
+            "ho_ten": cac_phan_tu[2],           # Họ và tên
+            "ngay_sinh": cac_phan_tu[3],        # Ngày sinh dạng ddmmyyyy
+            "gioi_tinh": cac_phan_tu[4],        # Giới tính
+            "noi_thuong_tru": cac_phan_tu[5],   # Nơi thường trú
+            "ngay_cap": cac_phan_tu[6],         # Ngày cấp dạng ddmmyyyy
+        }
+
+        # Thành công: trả dữ liệu đã ánh xạ, không có lý do lỗi
+        return ket_qua, None
+
+    except Exception as loi:
+        # Lỗi bất ngờ: trả lỗi có kiểm soát (chỉ nêu loại lỗi, không nêu nội dung QR)
+        return None, f"Lỗi khi tách chuỗi QR: {type(loi).__name__}"
+
+
+# G3.06: đổi ngày ddmmyyyy sang dd/mm/yyyy
+def chuyen_ngay(chuoi):
+    """Đổi chuỗi ngày 8 chữ số ddmmyyyy sang dd/mm/yyyy.
+
+    Trả về (ngay, ly_do):
+    - Hợp lệ: ("dd/mm/yyyy", None).
+    - Để trống (None hoặc chuỗi rỗng): (None, None) - không coi là lỗi.
+    - Sai: (None, "lý do ...").
+    """
+    # Bọc trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Ngày để trống (None) thì trả None, không coi là lỗi
+        if chuoi is None:
+            # Không có giá trị, cũng không có lỗi
+            return None, None
+
+        # Đầu vào phải là chuỗi ký tự
+        if not isinstance(chuoi, str):
+            # Trả lỗi có kiểm soát
+            return None, "Ngày không phải chuỗi"
+
+        # Bỏ khoảng trắng/xuống dòng hai đầu trước khi kiểm tra
+        chuoi = chuoi.strip()
+
+        # Chuỗi rỗng cũng coi như để trống, không báo lỗi
+        if chuoi == "":
+            # Không có giá trị, cũng không có lỗi
+            return None, None
+
+        # Phải có đúng 8 ký tự
+        if len(chuoi) != 8:
+            # Trả lỗi nêu số ký tự hiện có
+            return None, f"Ngày phải có đủ 8 chữ số (hiện có {len(chuoi)} ký tự)"
+
+        # Phải toàn là chữ số ASCII '0'..'9' (không nhận chữ số Unicode khác)
+        if not all("0" <= ky_tu <= "9" for ky_tu in chuoi):
+            # Trả lỗi khi có ký tự không phải chữ số
+            return None, "Ngày phải gồm toàn chữ số"
+
+        # Dùng datetime.strptime để kiểm tra ngày có tồn tại thật hay không
+        try:
+            # strptime tự kiểm tra ngày/tháng/năm hợp lệ (ví dụ 31022000 sẽ báo lỗi)
+            ngay = datetime.strptime(chuoi, "%d%m%Y")
+        except ValueError:
+            # Ngày không tồn tại trên lịch (ví dụ 31/02, 29/02 năm không nhuận)
+            return None, "Ngày không tồn tại"
+
+        # Đúng thì trả về chuỗi ngày dạng dd/mm/yyyy
+        return ngay.strftime("%d/%m/%Y"), None
+
+    except Exception as loi:
+        # Lỗi bất ngờ: trả None kèm loại lỗi, không làm sập chương trình
+        return None, f"Lỗi khi chuyển ngày: {type(loi).__name__}"
+
+
+# G3.07: ghép đọc ảnh -> đọc QR -> tách chuỗi -> tạo BanGhi
+def doc_cccd_tu_qr(duong_dan):
+    """Đọc CCCD từ QR theo đường dẫn ảnh, trả về (BanGhi, ly_do).
+
+    - Thành công: (BanGhi với nguon='qr', None).
+    - Không đọc được ảnh / không có QR / tách chuỗi lỗi: (None, lý do).
+    - Ngày sinh hoặc ngày cấp sai định dạng: KHÔNG bỏ bản ghi, giữ nguyên
+      chuỗi gốc để bước kiểm tra sau (G7) gắn L07.
+    """
+    # Biến lưu tên file để ghi log/thông báo (chỉ tên file, không ghi nội dung QR/số CCCD)
+    ten_file = ""
+
+    # Bọc toàn bộ trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Lấy logger chung; chỉ ghi tên file, tên biến thể, lý do kỹ thuật
+        logger = cau_hinh_logger()
+
+        # Đổi đường dẫn truyền vào sang kiểu Path cho dễ xử lý
+        try:
+            # Path() báo lỗi nếu đường dẫn không phải chuỗi/Path hợp lệ
+            duong_dan = Path(duong_dan)
+        except (TypeError, ValueError):
+            # Đường dẫn sai kiểu thì trả lỗi có kiểm soát
+            return None, "Đường dẫn ảnh không hợp lệ"
+
+        # Lấy tên file (không gồm thư mục) để hiển thị và ghi log
+        ten_file = duong_dan.name
+
+        # Bước 1: đọc ảnh an toàn (doc_anh tự ghi log nếu file thiếu/hỏng)
+        anh = doc_anh(duong_dan)
+
+        # Không đọc được ảnh thì dừng và trả lý do
+        if anh is None:
+            # Ghi log chỉ có tên file, không có dữ liệu QR/số CCCD
+            logger.warning("Không đọc được CCCD từ QR ở file %s: không đọc được ảnh", ten_file)
+            # Trả lỗi có kiểm soát
+            return None, f"Không đọc được file ảnh: {ten_file}"
+
+        # Bước 2: đọc mã QR trên ảnh (thử ảnh gốc và các biến thể)
+        chuoi_qr, ten_bien_the = doc_qr(anh)
+
+        # Không đọc được mã QR nào thì dừng và trả lý do
+        if chuoi_qr is None:
+            # Ghi log chỉ có tên file, không có nội dung QR
+            logger.warning("Không đọc được CCCD từ QR ở file %s: không tìm thấy mã QR", ten_file)
+            # Trả lỗi có kiểm soát
+            return None, f"Không đọc được mã QR trong ảnh: {ten_file}"
+
+        # Bước 3: tách chuỗi QR theo dấu '|' (chỉ kiểm tra cấu trúc 7 phần tử)
+        du_lieu, ly_do_tach = tach_chuoi_qr(chuoi_qr)
+
+        # Cấu trúc QR không đúng thì đây là lỗi duy nhất làm mất bản ghi
+        if du_lieu is None:
+            # Ghi log tên file và lý do tách (lý do chỉ nói số phần tử, không có nội dung QR)
+            logger.warning("Không tách được chuỗi QR ở file %s: %s", ten_file, ly_do_tach)
+            # Trả lỗi có kiểm soát
+            return None, f"Không tách được dữ liệu QR: {ly_do_tach}"
+
+        # Bước 4: đổi ngày sinh ddmmyyyy -> dd/mm/yyyy
+        ngay_sinh, _ly_do_ngay_sinh = chuyen_ngay(du_lieu["ngay_sinh"])
+
+        # Ngày sinh sai định dạng/không tồn tại: GIỮ NGUYÊN chuỗi gốc để G7 gắn L07
+        if ngay_sinh is None:
+            # Giữ chuỗi gốc (có thể là None nếu QR để trống ngày sinh)
+            ngay_sinh = du_lieu["ngay_sinh"]
+
+        # Bước 5: đổi ngày cấp nếu có (ngày cấp không bắt buộc)
+        ngay_cap, _ly_do_ngay_cap = chuyen_ngay(du_lieu["ngay_cap"])
+
+        # Ngày cấp trống hoặc sai: giữ nguyên chuỗi gốc (None hoặc chuỗi sai)
+        if ngay_cap is None:
+            # Giữ nguyên giá trị gốc từ QR
+            ngay_cap = du_lieu["ngay_cap"]
+
+        # Bước 6: tạo BanGhi; không truyền trang_thai để dùng mặc định của models.py
+        ban_ghi = BanGhi(
+            ten_file=ten_file,
+            so_cccd=du_lieu["so_cccd"],
+            ho_ten=du_lieu["ho_ten"],
+            ngay_sinh=ngay_sinh,
+            gioi_tinh=du_lieu["gioi_tinh"],
+            noi_thuong_tru=du_lieu["noi_thuong_tru"],
+            ngay_cap=ngay_cap,
+            nguon="qr",
+            # Nguồn QR không có độ tin cậy (chỉ ocr/ai mới có) - đúng CLASSIFICATION_RULES
+            do_tin_cay=None,
+        )
+
+        # Ghi log thành công: CHỈ tên file và tên biến thể, không ghi nội dung QR/số CCCD
+        logger.info("Đọc CCCD từ QR thành công: file=%s, biến thể=%s", ten_file, ten_bien_the)
+
+        # Thành công: trả bản ghi, không có lý do lỗi
+        return ban_ghi, None
+
+    except Exception as loi:
+        # Mọi lỗi bất ngờ: cố ghi log tên file + loại lỗi rồi vẫn trả lỗi có kiểm soát
+        try:
+            # Ghi log kỹ thuật, không có nội dung QR hay số CCCD
+            cau_hinh_logger().warning(
+                "Lỗi bất ngờ khi đọc CCCD từ QR ở file %s: %s",
+                ten_file or "(không rõ)",
+                type(loi).__name__,
+            )
+        except Exception:
+            # Nếu ghi log cũng lỗi thì bỏ qua, không để sập chương trình
+            pass
+        # Trả None kèm lý do (chỉ nêu loại lỗi)
+        return None, f"Lỗi bất ngờ khi đọc QR: {type(loi).__name__}"
+
+
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
 if __name__ == "__main__":
-    from core.image_io import doc_anh
-
     # Thư mục gốc dự án để tạo đường dẫn ảnh mẫu cho gọn
     goc = Path(__file__).resolve().parent.parent
 
@@ -251,4 +485,76 @@ if __name__ == "__main__":
             print(
                 f"  - {ten_nhom}/{duong_dan.name}: "
                 f"biến thể={ten_bien_the}, có '|'={co_pipe}"
+            )
+
+    # 3. G3.05: thử tach_chuoi_qr với 3 ví dụ giả
+    print()
+    print("Kiểm tra tach_chuoi_qr (3 ví dụ giả):")
+    cac_vi_du_tach = [
+        # Ví dụ 1: chuỗi hợp lệ 7 phần tử, ô CMND cũ để trống (||)
+        ("Hợp lệ", "046085068962||Dương Văn An|26091985|Nam|Số 196 Đường Mẫu Số|19112022"),
+        # Ví dụ 2: hợp lệ nhưng có khoảng trắng/xuống dòng hai đầu các phần tử
+        ("Có khoảng trắng", " 046085068962 || Dương Văn An | 26091985 | Nam | Hà Nội | 19112022\n"),
+        # Ví dụ 3: sai cấu trúc (chỉ có 6 phần tử)
+        ("Sai số phần tử (6)", "046085068962|Dương Văn An|26091985|Nam|Số 196 Đường Mẫu Số|19112022"),
+    ]
+    # Duyệt từng ví dụ để in kết quả tách
+    for nhan, chuoi_thu in cac_vi_du_tach:
+        # Gọi hàm tách, nhận về dữ liệu (hoặc None) và lý do lỗi (hoặc None)
+        du_lieu, ly_do = tach_chuoi_qr(chuoi_thu)
+        # In gọn kết quả
+        if du_lieu is None:
+            print(f"  - {nhan}: dữ liệu=None, lý do={ly_do}")
+        else:
+            print(
+                f"  - {nhan}: số CCCD={du_lieu['so_cccd']}, họ tên={du_lieu['ho_ten']}, "
+                f"ngày sinh={du_lieu['ngay_sinh']}, giới tính={du_lieu['gioi_tinh']}, "
+                f"ngày cấp={du_lieu['ngay_cap']}"
+            )
+
+    # 4. G3.06: thử chuyen_ngay với 6 ca đúng và sai
+    print()
+    print("Kiểm tra chuyen_ngay (6 ca):")
+    cac_ca_ngay = [
+        # (chuỗi đầu vào, kết quả mong đợi)
+        ("26091985", "26/09/1985"),   # Đúng: 26 tháng 9 năm 1985
+        ("19112022", "19/11/2022"),   # Đúng: 19 tháng 11 năm 2022
+        ("31022000", None),           # Sai: tháng 2 không có ngày 31
+        ("29022019", None),           # Sai: 2019 không nhuận nên không có 29/02
+        ("abcd1234", None),           # Sai: có ký tự không phải chữ số
+        ("1234", None),               # Sai: không đủ 8 chữ số
+    ]
+    # Duyệt từng ca, gọi hàm và đối chiếu với mong đợi
+    for chuoi_ngay, mong_doi in cac_ca_ngay:
+        # Gọi chuyen_ngay, nhận ngày đã đổi và lý do lỗi
+        ngay, ly_do = chuyen_ngay(chuoi_ngay)
+        # Đánh dấu ĐÚNG/SAI so với kết quả mong đợi
+        ket_qua = "ĐÚNG" if ngay == mong_doi else "SAI"
+        # In kết quả ca thử
+        print(f"  - '{chuoi_ngay}': kết quả={ngay}, lý do={ly_do} -> {ket_qua} (mong đợi {mong_doi})")
+
+    # Thử thêm ngày để trống: phải trả (None, None), không coi là lỗi
+    print(f"  - ngày để trống (None): {chuyen_ngay(None)}")
+
+    # 5. G3.07: thử doc_cccd_tu_qr với ảnh có QR, ảnh không QR và file không tồn tại
+    print()
+    print("Kiểm tra doc_cccd_tu_qr:")
+    cac_ca_doc = [
+        ("Ảnh có QR", goc / "data" / "samples" / "co_qr" / "co_qr_01.jpg"),
+        ("Ảnh không QR", goc / "data" / "samples" / "ro_net" / "ro_net_01.jpg"),
+        ("File không tồn tại", goc / "data" / "samples" / "khong_co.jpg"),
+    ]
+    # Duyệt từng ca, gọi hàm và in kết quả
+    for nhan, duong_dan in cac_ca_doc:
+        # Gọi doc_cccd_tu_qr, nhận về BanGhi (hoặc None) và lý do (hoặc None)
+        ban_ghi, ly_do = doc_cccd_tu_qr(duong_dan)
+        # Nếu không có bản ghi thì in lý do
+        if ban_ghi is None:
+            print(f"  - {nhan}: ban_ghi=None, lý do={ly_do}")
+        else:
+            # Có bản ghi: in nguồn, do_tin_cay, trạng thái mặc định và ngày đã đổi
+            print(
+                f"  - {nhan}: nguồn={ban_ghi.nguon}, do_tin_cay={ban_ghi.do_tin_cay}, "
+                f"trạng thái={ban_ghi.trang_thai}, ngày sinh={ban_ghi.ngay_sinh}, "
+                f"ngày cấp={ban_ghi.ngay_cap}"
             )
