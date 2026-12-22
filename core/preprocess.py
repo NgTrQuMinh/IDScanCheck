@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Đánh giá chất lượng ảnh và chuyển ảnh sang thang xám (G4.01 + G4.02).
+"""Đánh giá chất lượng ảnh, chuyển thang xám, resize và tăng tương phản (G4.01–G4.04).
 
 - do_mo(anh): đo độ nét bằng phương sai Laplacian (càng nhỏ càng mờ).
 - danh_gia_anh(anh): trả danh sách cảnh báo 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
 - sang_xam(anh): chuyển ảnh sang thang xám an toàn (ảnh đã xám thì giữ nguyên).
+- doi_kich_thuoc(anh, canh_dai=None): đưa cạnh dài về canh_dai, giữ nguyên tỉ lệ.
+- tang_tuong_phan(anh, gioi_han_cat=None, luoi=None): tăng tương phản cục bộ bằng CLAHE.
 
 Các ngưỡng được đọc từ config.CAU_HINH (không hard-code trong file này).
 
@@ -192,6 +194,166 @@ def danh_gia_anh(anh):
         return []
 
 
+# G4.03: đưa cạnh dài của ảnh về kích thước chuẩn, giữ nguyên tỉ lệ khung hình
+def doi_kich_thuoc(anh, canh_dai=None):
+    """Đưa cạnh dài ảnh về đúng canh_dai (giữ tỉ lệ); trả ảnh mới hoặc None.
+
+    - canh_dai=None thì lấy CAU_HINH["canh_dai_chuan"] trong config.py.
+    - Ảnh nhỏ hơn thì phóng to, lớn hơn thì thu nhỏ, không làm méo ảnh.
+    - Không sửa ảnh truyền vào: luôn trả về mảng mới (hoặc None nếu lỗi).
+    """
+    # Bọc trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Ảnh None / không phải mảng numpy / mảng rỗng thì không xử lý được
+        if anh is None or not isinstance(anh, np.ndarray) or anh.size == 0:
+            # Ghi log cảnh báo ngắn gọn (không có dữ liệu ảnh/CCCD)
+            cau_hinh_logger().warning("Không đổi được kích thước ảnh: ảnh đầu vào không hợp lệ")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # Ảnh phải có ít nhất 2 chiều (cao, rộng) mới lấy được kích thước
+        if anh.ndim < 2:
+            # Ghi log khi ảnh chỉ có 1 chiều
+            cau_hinh_logger().warning("Không đổi được kích thước ảnh: ảnh không có 2 chiều")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # Không truyền canh_dai thì lấy giá trị chuẩn trong config
+        if canh_dai is None:
+            # Đọc cạnh dài chuẩn (ví dụ 1600 điểm ảnh)
+            canh_dai = CAU_HINH["canh_dai_chuan"]
+
+        # canh_dai phải là số nguyên dương (loại bool vì bool cũng là int trong Python)
+        if (
+            isinstance(canh_dai, bool)
+            or not isinstance(canh_dai, (int, np.integer))
+            or int(canh_dai) <= 0
+        ):
+            # Ghi log khi tham số sai
+            cau_hinh_logger().warning("Không đổi được kích thước ảnh: canh_dai không hợp lệ")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # Đổi sang int chuẩn để tính toán
+        canh_dai = int(canh_dai)
+
+        # Lấy chiều cao và chiều rộng hiện tại của ảnh
+        cao, rong = anh.shape[:2]
+
+        # Cạnh dài hiện tại là cạnh lớn hơn trong hai cạnh
+        canh_dai_hien_tai = max(cao, rong)
+
+        # Ảnh đã đúng kích thước thì trả bản sao (vẫn là ảnh mới, không sửa ảnh gốc)
+        if canh_dai_hien_tai == canh_dai:
+            # .copy() tạo mảng mới để nơi gọi sửa thoải mái mà không ảnh hưởng ảnh gốc
+            return anh.copy()
+
+        # Tính tỉ lệ phóng to/thu nhỏ dựa trên cạnh dài
+        ti_le = canh_dai / canh_dai_hien_tai
+
+        # Ảnh nằm ngang (rộng >= cao): cạnh dài là chiều rộng
+        if rong >= cao:
+            # Ép chiều rộng đúng bằng canh_dai để không lệch do làm tròn
+            rong_moi = canh_dai
+            # Chiều cao tính theo tỉ lệ, tối thiểu 1 điểm ảnh
+            cao_moi = max(1, int(round(cao * ti_le)))
+        # Ảnh nằm dọc (cao > rộng): cạnh dài là chiều cao
+        else:
+            # Ép chiều cao đúng bằng canh_dai để không lệch do làm tròn
+            cao_moi = canh_dai
+            # Chiều rộng tính theo tỉ lệ, tối thiểu 1 điểm ảnh
+            rong_moi = max(1, int(round(rong * ti_le)))
+
+        # Thu nhỏ thì dùng INTER_AREA (giữ chi tiết, ít răng cưa)
+        # Phóng to thì dùng INTER_CUBIC (mượt hơn INTER_LINEAR)
+        kieu_noi_suy = cv2.INTER_AREA if ti_le < 1 else cv2.INTER_CUBIC
+
+        # Resize trả về mảng mới, ảnh gốc không bị thay đổi
+        return cv2.resize(anh, (rong_moi, cao_moi), interpolation=kieu_noi_suy)
+
+    except Exception as loi:
+        # Lỗi bất ngờ thì ghi log (chỉ loại lỗi) và trả None
+        cau_hinh_logger().warning("Lỗi khi đổi kích thước ảnh: %s", type(loi).__name__)
+        # Trả None để không làm sập chương trình
+        return None
+
+
+# G4.04: tăng tương phản cục bộ bằng CLAHE trên ảnh xám
+def tang_tuong_phan(anh, gioi_han_cat=None, luoi=None):
+    """Tăng tương phản bằng CLAHE, trả ảnh xám hoặc None.
+
+    Hai tham số của CLAHE (giải thích đơn giản):
+    - gioi_han_cat (clipLimit): mức kéo tương phản tối đa cho mỗi ô.
+      Số lớn -> tương phản mạnh, chữ đậm hơn nhưng dễ nổi hạt/nhiễu.
+      Số nhỏ -> nhẹ nhàng, an toàn. Gợi ý thử: 1.5 (nhẹ), 2.0 (vừa), 3.0 (mạnh).
+    - luoi (tileGridSize): chia ảnh thành lưới (số cột, số dòng) để cân bằng sáng
+      theo từng vùng nhỏ. Lưới mịn hơn (4,4) -> theo chi tiết tốt hơn nhưng dễ
+      không đều; lưới thô hơn (16,16) -> mượt hơn. Gợi ý thử: (8,8) là mặc định.
+
+    Không truyền tham số thì lấy CAU_HINH["clahe_gioi_han_cat"] và
+    CAU_HINH["clahe_luoi"] trong config.py.
+    """
+    # Bọc trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Không truyền gioi_han_cat thì lấy giá trị trong config
+        if gioi_han_cat is None:
+            # Đọc mức kéo tương phản mặc định (ví dụ 2.0)
+            gioi_han_cat = CAU_HINH["clahe_gioi_han_cat"]
+
+        # Không truyền luoi thì lấy giá trị trong config
+        if luoi is None:
+            # Đọc kích thước lưới mặc định (ví dụ (8, 8))
+            luoi = CAU_HINH["clahe_luoi"]
+
+        # gioi_han_cat phải là số dương (loại bool vì bool cũng là số trong Python)
+        if (
+            isinstance(gioi_han_cat, bool)
+            or not isinstance(gioi_han_cat, (int, float, np.integer, np.floating))
+            or float(gioi_han_cat) <= 0
+        ):
+            # Ghi log khi tham số sai
+            cau_hinh_logger().warning("Không tăng được tương phản: gioi_han_cat không hợp lệ")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # Chuyển lưới về tuple 2 số nguyên dương (bắt lỗi nếu không đổi được)
+        try:
+            # Mỗi phần tử phải đổi được sang int (ví dụ "8" -> 8)
+            luoi = tuple(int(gia_tri) for gia_tri in luoi)
+        except (TypeError, ValueError):
+            # Ghi log khi lưới sai kiểu
+            cau_hinh_logger().warning("Không tăng được tương phản: luoi không hợp lệ")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # Lưới phải có đúng 2 phần tử (số cột, số dòng) và đều dương
+        if len(luoi) != 2 or any(gia_tri <= 0 for gia_tri in luoi):
+            # Ghi log khi lưới sai kích thước
+            cau_hinh_logger().warning("Không tăng được tương phản: luoi phải là 2 số dương")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # CLAHE chỉ chạy trên ảnh xám nên đổi ảnh sang xám trước (ảnh xám giữ nguyên)
+        anh_xam = sang_xam(anh)
+
+        # Không có ảnh xám thì không tăng được tương phản
+        if anh_xam is None:
+            # Trả None để nơi gọi biết là không xử lý được
+            return None
+
+        # Tạo bộ tăng tương phản CLAHE với 2 tham số đã kiểm tra
+        clahe = cv2.createCLAHE(clipLimit=float(gioi_han_cat), tileGridSize=luoi)
+
+        # Áp dụng CLAHE, trả về ảnh xám mới (không sửa ảnh truyền vào)
+        return clahe.apply(anh_xam)
+
+    except Exception as loi:
+        # Lỗi bất ngờ thì ghi log (chỉ loại lỗi) và trả None
+        cau_hinh_logger().warning("Lỗi khi tăng tương phản ảnh: %s", type(loi).__name__)
+        # Trả None để không làm sập chương trình
+        return None
+
+
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
 if __name__ == "__main__":
     # Thư mục gốc dự án và thư mục chứa ảnh mẫu
@@ -245,7 +407,103 @@ if __name__ == "__main__":
     # Thử ảnh None: do_mo trả None, danh_gia_anh trả []
     print(f"  - Ảnh None: do_mo={do_mo(None)}, danh_gia_anh={danh_gia_anh(None)}")
 
-    # 3. Bảng số đo theo từng nhóm ảnh mẫu để kiểm tra ngưỡng trong config.py
+    # 3. Thử doi_kich_thuoc: cạnh dài về đúng chuẩn, giữ tỉ lệ, không sửa ảnh gốc
+    print()
+    print("Kiểm tra doi_kich_thuoc (canh_dai chuẩn lấy từ config):")
+    # Vài ảnh đại diện: ảnh thường, ảnh nghiêng to hơn, ảnh nhỏ
+    cac_anh_resize = [
+        "ro_net/ro_net_01.jpg",
+        "nghieng/nghieng_01.jpg",
+        "loi/anh_qua_nho.jpg",
+    ]
+    # Duyệt từng ảnh để so kích thước trước và sau
+    for duong_dan_tuong_doi in cac_anh_resize:
+        # Đọc ảnh an toàn
+        anh = doc_anh(thu_muc_mau / duong_dan_tuong_doi)
+        # Bỏ qua ảnh không đọc được
+        if anh is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không đọc được ảnh")
+            # Sang ảnh tiếp theo
+            continue
+        # Ghi lại kích thước gốc để kiểm tra ảnh gốc không bị sửa
+        kich_thuoc_goc = anh.shape[:2]
+        # Đổi kích thước với cạnh dài chuẩn trong config
+        anh_moi = doi_kich_thuoc(anh)
+        # Đổi thêm một lần với cạnh dài 600 để thấy cả phóng to lẫn thu nhỏ
+        anh_600 = doi_kich_thuoc(anh, 600)
+        # In kích thước trước/sau và xác nhận ảnh gốc giữ nguyên
+        if anh_moi is not None and anh_600 is not None:
+            print(
+                f"  - {duong_dan_tuong_doi}: {kich_thuoc_goc} -> {anh_moi.shape[:2]} (chuẩn), "
+                f"{anh_600.shape[:2]} (canh_dai=600); ảnh gốc vẫn {anh.shape[:2]}"
+            )
+    # Đọc một ảnh chắc chắn có để thử các tham số sai
+    anh_thu = doc_anh(thu_muc_mau / "ro_net" / "ro_net_01.jpg")
+    # Thử ảnh None và canh_dai sai: phải trả None, không sập
+    print(f"  - Ảnh None -> {doi_kich_thuoc(None)} (mong đợi None)")
+    print(f"  - canh_dai=0 -> {doi_kich_thuoc(anh_thu, 0)} (mong đợi None)")
+
+    # 4. Thử tang_tuong_phan và lưu ảnh trước/sau để xem bằng mắt
+    print()
+    print("Kiểm tra tang_tuong_phan và lưu ảnh trước/sau vào output/clahe/:")
+    # Thư mục lưu ảnh minh họa (đã nằm trong .gitignore, không commit)
+    thu_muc_luu = goc / "output" / "clahe"
+    # Tạo thư mục nếu chưa có
+    thu_muc_luu.mkdir(parents=True, exist_ok=True)
+    # Ba ảnh đại diện: tối, chói, mờ
+    cac_anh_clahe = [
+        ("toi/toi_01.jpg", "ảnh tối"),
+        ("choi/choi_01.jpg", "ảnh chói"),
+        ("mo/mo_01.jpg", "ảnh mờ"),
+    ]
+    # Duyệt từng ảnh để so độ lệch chuẩn trước/sau CLAHE
+    for duong_dan_tuong_doi, mo_ta in cac_anh_clahe:
+        # Đọc ảnh an toàn
+        anh = doc_anh(thu_muc_mau / duong_dan_tuong_doi)
+        # Bỏ qua ảnh không đọc được
+        if anh is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không đọc được ảnh")
+            # Sang ảnh tiếp theo
+            continue
+        # Ảnh xám trước khi tăng tương phản
+        anh_truoc = sang_xam(anh)
+        # Ảnh xám sau khi tăng tương phản
+        anh_sau = tang_tuong_phan(anh)
+        # Bỏ qua nếu một trong hai bước lỗi
+        if anh_truoc is None or anh_sau is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không xử lý được")
+            # Sang ảnh tiếp theo
+            continue
+        # Tên file lưu lấy theo tên ảnh gốc (ví dụ toi_01_truoc.png)
+        ten_goc = Path(duong_dan_tuong_doi).stem
+        # Lưu ảnh trước bằng imencode + write_bytes (an toàn với đường dẫn có dấu)
+        ok_truoc, bo_nho_truoc = cv2.imencode(".png", anh_truoc)
+        # Chỉ ghi file khi mã hóa thành công
+        if ok_truoc:
+            # Ghi ảnh trước xuống đĩa
+            (thu_muc_luu / f"{ten_goc}_truoc.png").write_bytes(bo_nho_truoc.tobytes())
+        # Lưu ảnh sau bằng cùng cách
+        ok_sau, bo_nho_sau = cv2.imencode(".png", anh_sau)
+        # Chỉ ghi file khi mã hóa thành công
+        if ok_sau:
+            # Ghi ảnh sau xuống đĩa
+            (thu_muc_luu / f"{ten_goc}_sau.png").write_bytes(bo_nho_sau.tobytes())
+        # In độ lệch chuẩn độ sáng trước/sau (càng lớn càng tương phản)
+        print(
+            f"  - {duong_dan_tuong_doi} ({mo_ta}): "
+            f"std trước={float(anh_truoc.std()):.2f} -> sau={float(anh_sau.std()):.2f}; "
+            f"lưu {ten_goc}_truoc.png, {ten_goc}_sau.png"
+        )
+    # In nơi lưu ảnh để mở xem bằng mắt
+    print(f"  - Đã lưu ảnh minh họa trong: {thu_muc_luu}")
+    # Thử ảnh None và tham số sai: phải trả None, không sập
+    print(f"  - Ảnh None -> {tang_tuong_phan(None)} (mong đợi None)")
+    print(f"  - luoi=(0, 8) -> {tang_tuong_phan(anh_thu, luoi=(0, 8))} (mong đợi None)")
+
+    # 5. Bảng số đo theo từng nhóm ảnh mẫu để kiểm tra ngưỡng trong config.py
     print()
     print("Ngưỡng hiện tại trong config.py (CAU_HINH):")
     # In các ngưỡng liên quan để tiện đối chiếu với bảng bên dưới
@@ -254,6 +512,12 @@ if __name__ == "__main__":
         f"nguong_do_sang_toi={CAU_HINH['nguong_do_sang_toi']}, "
         f"nguong_do_sang_sang={CAU_HINH['nguong_do_sang_sang']}, "
         f"canh_nho_toi_thieu={CAU_HINH['canh_nho_toi_thieu']}"
+    )
+    # In thêm các giá trị chuẩn hóa ảnh (G4.03 - G4.04) để tiện đối chiếu
+    print(
+        f"  canh_dai_chuan={CAU_HINH['canh_dai_chuan']}, "
+        f"clahe_gioi_han_cat={CAU_HINH['clahe_gioi_han_cat']}, "
+        f"clahe_luoi={CAU_HINH['clahe_luoi']}"
     )
     print()
     print("Bảng số đo theo nhóm ảnh mẫu:")

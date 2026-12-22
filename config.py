@@ -11,6 +11,10 @@ Cách chỉnh độ khắt khe (sửa xong lưu file là có tác dụng):
   muốn ít báo mờ hơn: giảm giá trị này.
 - Muốn báo ảnh quá tối / quá sáng nhiều hơn: tăng nguong_do_sang_toi
   hoặc giảm nguong_do_sang_sang; ngược lại để dễ dãi hơn.
+- Ảnh tối/chói khó đọc: tăng CAU_HINH["clahe_gioi_han_cat"] (ví dụ 3.0);
+  nếu ảnh bị nổi hạt thì giảm về khoảng 1.5.
+- Ảnh đưa vào OCR nét hơn: tăng CAU_HINH["canh_dai_chuan"] (ví dụ 2000, tốn thời gian hơn);
+  máy chậm thì giảm (ví dụ 1200).
 - Muốn ảnh QR vẫn bị cảnh báo khi mờ/tối: để bat_L04_cho_qr = True (đã chốt).
   Nếu đặt False, ảnh đọc QR thành công sẽ bỏ qua cảnh báo ảnh.
 - Tạm tắt đối chiếu số CCCD với giới tính/năm sinh: đặt bat_L08 = False.
@@ -49,6 +53,12 @@ CAU_HINH = {
     "nguong_do_sang_sang": 220,
     # Cạnh dài ảnh nhỏ hơn mức này (điểm ảnh) là quá nhỏ (ước lượng)
     "canh_nho_toi_thieu": 600,
+    # G4.03: đưa cạnh dài của ảnh về đúng số điểm ảnh này (giữ nguyên tỉ lệ)
+    "canh_dai_chuan": 1600,
+    # G4.04: CLAHE — mức kéo tương phản tối đa; lớn quá dễ nổi hạt (thử 1.5 - 3.0)
+    "clahe_gioi_han_cat": 2.0,
+    # G4.04: CLAHE — số ô chia ảnh (cột, dòng) để cân bằng sáng cục bộ
+    "clahe_luoi": (8, 8),
     # Tuổi nhỏ nhất / lớn nhất chấp nhận được (cho L07)
     "tuoi_toi_thieu": 0,
     "tuoi_toi_da": 120,
