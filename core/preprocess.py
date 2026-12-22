@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Đánh giá chất lượng ảnh, chuyển thang xám, resize, tăng tương phản, tìm góc và nắn thẳng thẻ (G4.01–G4.06).
+"""Đánh giá chất lượng ảnh, chuyển thang xám, resize, tăng tương phản, tìm góc, nắn thẳng và gộp tiền xử lý (G4.01–G4.07).
 
 - do_mo(anh): đo độ nét bằng phương sai Laplacian (càng nhỏ càng mờ).
 - danh_gia_anh(anh): trả danh sách cảnh báo 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
@@ -9,6 +9,10 @@
 - tim_4_goc(anh): tìm 4 góc thẻ CCCD (trên-trái, trên-phải, dưới-phải, dưới-trái) hoặc None.
 - ve_4_goc(anh, cac_goc): vẽ 4 góc lên bản sao ảnh để kiểm tra bằng mắt.
 - nan_thang(anh, cac_goc): nắn thẳng thẻ về khung chữ nhật chuẩn (1000x630).
+- preprocess(anh, ...): gộp các bước tiền xử lý (đánh giá, nắn thẳng, xám, resize, CLAHE),
+  mỗi bước bật tắt được bằng tham số, trả (anh_da_xu_ly, danh_sach_canh_bao).
+  LƯU Ý QUAN TRỌNG: kết quả của preprocess chỉ dùng cho bước OCR; đọc QR phải dùng ẢNH GỐC,
+  không dùng ảnh đã xử lý, vì nắn thẳng và CLAHE có thể làm mã QR khó đọc hơn.
 
 Các ngưỡng được đọc từ config.CAU_HINH (không hard-code trong file này).
 
@@ -702,6 +706,141 @@ def nan_thang(anh, cac_goc):
         return None
 
 
+# G4.07: gộp các bước tiền xử lý ảnh thành một hàm duy nhất cho pipeline gọi
+def preprocess(
+    anh,
+    bat_danh_gia=True,
+    bat_nan_thang=True,
+    bat_sang_xam=True,
+    bat_doi_kich_thuoc=True,
+    bat_tang_tuong_phan=True,
+    canh_dai=None,
+    gioi_han_cat=None,
+    luoi=None,
+):
+    """Gộp các bước tiền xử lý ảnh, trả về (anh_da_xu_ly, danh_sach_canh_bao).
+
+    Thứ tự xử lý (mỗi bước bật/tắt bằng tham số tương ứng):
+    1. bat_danh_gia: đánh giá chất lượng ảnh GỐC bằng danh_gia_anh(anh).
+       Danh sách cảnh báo chỉ gồm các mã chuẩn: 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
+    2. bat_nan_thang: tìm 4 góc rồi nắn thẳng; không tìm thấy 4 góc hoặc nắn thất bại
+       thì giữ ảnh hiện tại đi tiếp, không coi là lỗi và không thêm mã cảnh báo lạ.
+    3. bat_sang_xam: chuyển ảnh sang thang xám.
+    4. bat_doi_kich_thuoc: resize cạnh dài về canh_dai (mặc định CAU_HINH["canh_dai_chuan"]).
+    5. bat_tang_tuong_phan: tăng tương phản bằng CLAHE (mặc định tham số trong CAU_HINH).
+       Lưu ý: CLAHE luôn trả ảnh xám, kể cả khi đã tắt bước sang xám.
+
+    QUAN TRỌNG: kết quả của preprocess chỉ dành cho bước OCR. Đọc QR phải dùng ẢNH GỐC,
+    không dùng ảnh đã xử lý, vì nắn thẳng và CLAHE có thể làm mã QR khó đọc hơn.
+
+    Không sửa ảnh gốc truyền vào. Ảnh đầu vào không hợp lệ trả (None, []).
+    Một bước trung gian thất bại thì ghi log và giữ ảnh của bước trước để chạy tiếp.
+    """
+    # Danh sách cảnh báo mặc định rỗng (dùng cả khi tắt đánh giá hoặc gặp lỗi)
+    canh_bao = []
+
+    # Bọc toàn bộ trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Ảnh None / không phải mảng numpy / mảng rỗng / không đủ 2 chiều thì không xử lý được
+        if anh is None or not isinstance(anh, np.ndarray) or anh.size == 0 or anh.ndim < 2:
+            # Ghi log cảnh báo ngắn gọn (không có dữ liệu ảnh/CCCD)
+            cau_hinh_logger().warning("Không tiền xử lý được ảnh: ảnh đầu vào không hợp lệ")
+            # Trả ảnh None kèm danh sách cảnh báo rỗng để nơi gọi xử lý an toàn
+            return None, []
+
+        # Ảnh hiện tại dùng để đi qua từng bước (ban đầu là chính ảnh gốc)
+        anh_hien_tai = anh
+
+        # Bước 1: đánh giá chất lượng trên ẢNH GỐC trước khi biến đổi
+        if bat_danh_gia:
+            # Gọi hàm đánh giá ảnh đã có từ G4.01 (chỉ trả các mã cảnh báo chuẩn)
+            canh_bao = danh_gia_anh(anh_hien_tai)
+
+        # Bước 2: nắn thẳng thẻ nếu tìm được 4 góc
+        if bat_nan_thang:
+            # Tìm 4 góc thẻ trên ảnh hiện tại
+            cac_goc = tim_4_goc(anh_hien_tai)
+            # Không tìm thấy 4 góc thì giữ ảnh hiện tại đi tiếp, không coi là lỗi
+            if cac_goc is None:
+                # Ghi log mức thông tin: chỉ ghi tên bước và trạng thái, không ghi dữ liệu nhạy cảm
+                cau_hinh_logger().info(
+                    "preprocess: nắn thẳng - không tìm thấy 4 góc, giữ ảnh hiện tại"
+                )
+            # Tìm thấy 4 góc thì thử nắn thẳng
+            else:
+                # Gọi hàm nắn thẳng đã có từ G4.06
+                anh_nan = nan_thang(anh_hien_tai, cac_goc)
+                # Nắn thất bại thì giữ ảnh hiện tại, không coi là lỗi
+                if anh_nan is None:
+                    # Ghi log mức thông tin về trạng thái nắn thất bại
+                    cau_hinh_logger().info(
+                        "preprocess: nắn thẳng - nắn thất bại, giữ ảnh hiện tại"
+                    )
+                # Nắn thành công thì dùng ảnh đã nắn cho các bước sau
+                else:
+                    # Cập nhật ảnh hiện tại thành ảnh đã nắn thẳng (mảng mới)
+                    anh_hien_tai = anh_nan
+                    # Ghi log mức thông tin xác nhận đã nắn thẳng
+                    cau_hinh_logger().info("preprocess: nắn thẳng - đã nắn thẳng")
+
+        # Bước 3: chuyển ảnh sang thang xám
+        if bat_sang_xam:
+            # Gọi hàm chuyển xám đã có từ G4.02
+            anh_xam = sang_xam(anh_hien_tai)
+            # Chuyển xám thất bại thì ghi log và giữ ảnh hiện tại để chạy tiếp
+            if anh_xam is None:
+                # Ghi log cảnh báo ngắn gọn, không ghi dữ liệu ảnh
+                cau_hinh_logger().warning("preprocess: sang xám thất bại, giữ ảnh hiện tại")
+            # Chuyển xám thành công thì dùng ảnh xám cho các bước sau
+            else:
+                # Cập nhật ảnh hiện tại
+                anh_hien_tai = anh_xam
+
+        # Bước 4: resize đưa cạnh dài về kích thước chuẩn (hoặc canh_dai truyền vào)
+        if bat_doi_kich_thuoc:
+            # Gọi hàm đổi kích thước đã có từ G4.03 (canh_dai=None sẽ lấy giá trị trong config)
+            anh_resize = doi_kich_thuoc(anh_hien_tai, canh_dai)
+            # Resize thất bại (ví dụ canh_dai sai) thì ghi log và giữ ảnh hiện tại
+            if anh_resize is None:
+                # Ghi log cảnh báo ngắn gọn
+                cau_hinh_logger().warning(
+                    "preprocess: đổi kích thước thất bại, giữ ảnh hiện tại"
+                )
+            # Resize thành công thì dùng ảnh mới
+            else:
+                # Cập nhật ảnh hiện tại
+                anh_hien_tai = anh_resize
+
+        # Bước 5: tăng tương phản bằng CLAHE (luôn trả ảnh xám)
+        if bat_tang_tuong_phan:
+            # Gọi hàm tăng tương phản đã có từ G4.04 (tham số None sẽ lấy giá trị trong config)
+            anh_tuong_phan = tang_tuong_phan(anh_hien_tai, gioi_han_cat, luoi)
+            # CLAHE thất bại (ví dụ tham số sai) thì ghi log và giữ ảnh hiện tại
+            if anh_tuong_phan is None:
+                # Ghi log cảnh báo ngắn gọn
+                cau_hinh_logger().warning(
+                    "preprocess: tăng tương phản thất bại, giữ ảnh hiện tại"
+                )
+            # CLAHE thành công thì dùng ảnh xám mới
+            else:
+                # Cập nhật ảnh hiện tại
+                anh_hien_tai = anh_tuong_phan
+
+        # Nếu không có bước nào tạo mảng mới thì trả bản sao để không dùng chung với ảnh gốc
+        if anh_hien_tai is anh:
+            # .copy() tạo mảng mới, ảnh gốc không bị ảnh hưởng nếu nơi gọi sửa kết quả
+            anh_hien_tai = anh.copy()
+
+        # Trả ảnh đã xử lý và danh sách cảnh báo chất lượng (từ ảnh gốc)
+        return anh_hien_tai, canh_bao
+
+    except Exception as loi:
+        # Lỗi bất ngờ thì ghi log (chỉ loại lỗi) và trả (None, [])
+        cau_hinh_logger().warning("Lỗi khi tiền xử lý ảnh: %s", type(loi).__name__)
+        # Trả None kèm danh sách rỗng để không làm sập chương trình
+        return None, []
+
+
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
 if __name__ == "__main__":
     # Thư mục gốc dự án và thư mục chứa ảnh mẫu
@@ -1119,3 +1258,119 @@ if __name__ == "__main__":
         else:
             # Nhóm không có ảnh đọc được thì ghi rõ
             print(f"{ten_nhom:<12} {0:>6} {'-':>10} {'-':>10} {'-':>10} {'-':>10}")
+
+    # 8. Thử preprocess: gộp các bước, in kích thước thực và lưu ảnh kết quả vào output/preprocess/
+    print()
+    print("Kiểm tra preprocess (mặc định bật tất cả các bước):")
+    # Thư mục lưu ảnh sau tiền xử lý (output/ đã nằm trong .gitignore, không commit)
+    thu_muc_preprocess = goc / "output" / "preprocess"
+    # Tạo thư mục nếu chưa có
+    thu_muc_preprocess.mkdir(parents=True, exist_ok=True)
+    # Các ảnh đại diện: rõ, nghiêng, mờ nặng, tối, chói, thiếu góc, ảnh nhỏ
+    cac_anh_preprocess = [
+        ("ro_net/ro_net_01.jpg", "ảnh rõ, thẳng"),
+        ("nghieng/nghieng_01.jpg", "ảnh nghiêng 8 độ"),
+        ("mo/mo_03.jpg", "mờ nặng"),
+        ("toi/toi_01.jpg", "ảnh tối"),
+        ("choi/choi_01.jpg", "ảnh chói"),
+        ("thieu_goc/thieu_goc_01.jpg", "thiếu góc"),
+        ("loi/anh_qua_nho.jpg", "ảnh nhỏ 400x265"),
+    ]
+    # Duyệt từng ảnh để chạy preprocess mặc định
+    for duong_dan_tuong_doi, mo_ta in cac_anh_preprocess:
+        # Đọc ảnh an toàn
+        anh = doc_anh(thu_muc_mau / duong_dan_tuong_doi)
+        # Bỏ qua ảnh không đọc được
+        if anh is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không đọc được ảnh")
+            # Sang ảnh tiếp theo
+            continue
+        # Giữ bản sao ảnh gốc để kiểm tra preprocess không sửa ảnh truyền vào
+        anh_truoc = anh.copy()
+        # Gọi hàm gộp với mặc định (bật tất cả các bước)
+        ket_qua, canh_bao = preprocess(anh)
+        # Kiểm tra ảnh gốc còn nguyên vẹn không
+        anh_goc_nguyen = bool(np.array_equal(anh, anh_truoc))
+        # Bỏ qua nếu kết quả None
+        if ket_qua is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi} ({mo_ta}): preprocess trả None")
+            # Sang ảnh tiếp theo
+            continue
+        # Tên file lấy theo tên ảnh gốc
+        ten_anh = Path(duong_dan_tuong_doi).stem
+        # Mã hóa ảnh kết quả PNG trong bộ nhớ
+        ok, bo_nho = cv2.imencode(".png", ket_qua)
+        # Chỉ ghi file khi mã hóa thành công
+        if ok:
+            # Ghi ảnh kết quả xuống đĩa
+            (thu_muc_preprocess / f"{ten_anh}_preprocess.png").write_bytes(bo_nho.tobytes())
+        # In kích thước thực trước/sau, cảnh báo, trạng thái ảnh gốc và tên file đã lưu
+        print(
+            f"  - {duong_dan_tuong_doi} ({mo_ta}): {anh.shape} -> {ket_qua.shape}; "
+            f"cảnh báo={canh_bao}; ảnh gốc giữ nguyên={anh_goc_nguyen}; "
+            f"lưu {ten_anh}_preprocess.png"
+        )
+    # In nơi lưu ảnh để mở xem bằng mắt
+    print(f"  - Đã lưu ảnh tiền xử lý trong: {thu_muc_preprocess}")
+
+    # Thử bật/tắt từng bước bằng tham số trên ảnh rõ ro_net_01
+    print()
+    print("Kiểm tra bật/tắt từng bước của preprocess:")
+    # Đọc ảnh mẫu rõ để thử các tổ hợp công tắc
+    anh_pp = doc_anh(thu_muc_mau / "ro_net" / "ro_net_01.jpg")
+    # Chỉ chạy khi đọc được ảnh mẫu
+    if anh_pp is not None:
+        # Giữ bản sao ảnh gốc để kiểm tra cuối cùng
+        anh_pp_goc = anh_pp.copy()
+        # Tắt hết biến đổi, chỉ bật đánh giá chất lượng
+        chi_danh_gia, canh_bao_chi = preprocess(
+            anh_pp,
+            bat_nan_thang=False,
+            bat_sang_xam=False,
+            bat_doi_kich_thuoc=False,
+            bat_tang_tuong_phan=False,
+        )
+        # In kết quả: kích thước và số kênh phải giữ như ảnh gốc
+        print(
+            f"  - Tắt hết biến đổi (chỉ đánh giá): {anh_pp.shape} -> {chi_danh_gia.shape}, "
+            f"cảnh báo={canh_bao_chi}"
+        )
+        # Tắt xám và CLAHE: vẫn giữ ảnh màu 3 kênh sau khi nắn thẳng + resize
+        giu_mau, canh_bao_mau = preprocess(
+            anh_pp, bat_sang_xam=False, bat_tang_tuong_phan=False
+        )
+        # In kết quả để thấy còn 3 kênh màu
+        print(
+            f"  - Tắt xám + tăng tương phản: {anh_pp.shape} -> {giu_mau.shape}, "
+            f"cảnh báo={canh_bao_mau}"
+        )
+        # Đổi cạnh dài chuẩn sang 800 để kiểm tra tham số canh_dai
+        co_800, _ = preprocess(anh_pp, canh_dai=800)
+        # In kích thước thực (dự kiến cạnh dài 800)
+        print(f"  - canh_dai=800: {anh_pp.shape} -> {co_800.shape}")
+        # Tắt đánh giá chất lượng: danh sách cảnh báo phải rỗng dù ảnh tối
+        anh_toi_pp = doc_anh(thu_muc_mau / "toi" / "toi_01.jpg")
+        # Chỉ chạy khi đọc được ảnh tối
+        if anh_toi_pp is not None:
+            # Bật đánh giá để lấy cảnh báo gốc
+            _, canh_bao_bat = preprocess(anh_toi_pp, bat_danh_gia=True)
+            # Tắt đánh giá thì cảnh báo phải rỗng
+            _, canh_bao_tat = preprocess(anh_toi_pp, bat_danh_gia=False)
+            # In đối chiếu cảnh báo bật/tắt (chỉ in mã cảnh báo, không in dữ liệu ảnh)
+            print(
+                f"  - Ảnh tối toi_01: bật đánh giá -> cảnh báo={canh_bao_bat}; "
+                f"tắt đánh giá -> cảnh báo={canh_bao_tat}"
+            )
+        # Tham số canh_dai sai (0): bước resize thất bại, giữ ảnh trước đó và chạy tiếp
+        loi_resize, _ = preprocess(anh_pp, canh_dai=0)
+        # In kích thước thực để thấy resize bị bỏ qua (giữ khung 1000x630 sau nắn thẳng)
+        print(
+            f"  - canh_dai=0 (resize thất bại, giữ ảnh hiện tại): "
+            f"{None if loi_resize is None else loi_resize.shape}"
+        )
+        # Xác nhận ảnh gốc không bị sửa sau tất cả các lần gọi
+        print(f"  - Ảnh gốc ro_net_01 không bị sửa: {bool(np.array_equal(anh_pp, anh_pp_goc))}")
+    # Thử ảnh None: phải trả (None, []) và không sập
+    print(f"  - Ảnh None -> {preprocess(None)} (mong đợi (None, []))")
