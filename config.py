@@ -15,6 +15,8 @@ Cách chỉnh độ khắt khe (sửa xong lưu file là có tác dụng):
   nếu ảnh bị nổi hạt thì giảm về khoảng 1.5.
 - Ảnh đưa vào OCR nét hơn: tăng CAU_HINH["canh_dai_chuan"] (ví dụ 2000, tốn thời gian hơn);
   máy chậm thì giảm (ví dụ 1200).
+- Không tìm thấy 4 góc thẻ ở ảnh tối/chói: thử giảm canny_nguong_thap/canny_nguong_cao
+  (ví dụ 20/60); nếu ảnh chụp thẻ bị lệch góc nhiều thì nới ti_le_the_toi_da (ví dụ 2.0).
 - Muốn ảnh QR vẫn bị cảnh báo khi mờ/tối: để bat_L04_cho_qr = True (đã chốt).
   Nếu đặt False, ảnh đọc QR thành công sẽ bỏ qua cảnh báo ảnh.
 - Tạm tắt đối chiếu số CCCD với giới tính/năm sinh: đặt bat_L08 = False.
@@ -59,6 +61,20 @@ CAU_HINH = {
     "clahe_gioi_han_cat": 2.0,
     # G4.04: CLAHE — số ô chia ảnh (cột, dòng) để cân bằng sáng cục bộ
     "clahe_luoi": (8, 8),
+    # G4.05: Canny — ngưỡng dưới và ngưỡng trên khi dò cạnh ảnh
+    "canny_nguong_thap": 50,
+    "canny_nguong_cao": 150,
+    # G4.05: khung phải chiếm ít nhất tỉ lệ này của diện tích ảnh mới coi là thẻ
+    "ti_le_dien_tich_the": 0.10,
+    # G4.05: sai lệch tối đa khi xấp xỉ đa giác (tỉ lệ theo chu vi contour)
+    "sai_lech_da_giac": 0.02,
+    # G4.05: thẻ CCCD có tỉ lệ cạnh dài / cạnh ngắn ~ 85,6 / 54 = 1,585
+    # Chỉ nhận khung có tỉ lệ trong khoảng [ti_le_the_toi_thieu, ti_le_the_toi_da]
+    "ti_le_the_toi_thieu": 1.3,
+    "ti_le_the_toi_da": 1.9,
+    # G4.06: kích thước thẻ sau khi nắn thẳng (tỉ lệ 85,6 x 54 mm ~ 1000 x 630)
+    "the_rong_chuan": 1000,
+    "the_cao_chuan": 630,
     # Tuổi nhỏ nhất / lớn nhất chấp nhận được (cho L07)
     "tuoi_toi_thieu": 0,
     "tuoi_toi_da": 120,
