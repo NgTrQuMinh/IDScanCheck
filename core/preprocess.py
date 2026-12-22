@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Đánh giá chất lượng ảnh, chuyển thang xám, resize và tăng tương phản (G4.01–G4.04).
+"""Đánh giá chất lượng ảnh, chuyển thang xám, resize, tăng tương phản, tìm góc và nắn thẳng thẻ (G4.01–G4.06).
 
 - do_mo(anh): đo độ nét bằng phương sai Laplacian (càng nhỏ càng mờ).
 - danh_gia_anh(anh): trả danh sách cảnh báo 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
 - sang_xam(anh): chuyển ảnh sang thang xám an toàn (ảnh đã xám thì giữ nguyên).
 - doi_kich_thuoc(anh, canh_dai=None): đưa cạnh dài về canh_dai, giữ nguyên tỉ lệ.
 - tang_tuong_phan(anh, gioi_han_cat=None, luoi=None): tăng tương phản cục bộ bằng CLAHE.
+- tim_4_goc(anh): tìm 4 góc thẻ CCCD (trên-trái, trên-phải, dưới-phải, dưới-trái) hoặc None.
+- ve_4_goc(anh, cac_goc): vẽ 4 góc lên bản sao ảnh để kiểm tra bằng mắt.
+- nan_thang(anh, cac_goc): nắn thẳng thẻ về khung chữ nhật chuẩn (1000x630).
 
 Các ngưỡng được đọc từ config.CAU_HINH (không hard-code trong file này).
 
@@ -354,11 +357,359 @@ def tang_tuong_phan(anh, gioi_han_cat=None, luoi=None):
         return None
 
 
+# Hàm phụ trợ: sắp xếp 4 điểm theo thứ tự trên-trái, trên-phải, dưới-phải, dưới-trái
+def _sap_xep_4_diem(cac_diem):
+    """Sắp xếp 4 điểm (x, y) theo thứ tự: trên-trái, trên-phải, dưới-phải, dưới-trái."""
+    # Đổi đầu vào thành mảng số thực 4 điểm, mỗi điểm 2 tọa độ (x, y)
+    diem = np.array(cac_diem, dtype=np.float32).reshape(4, 2)
+
+    # Tổng x + y: điểm càng gần góc trên-trái thì tổng càng nhỏ
+    tong = diem.sum(axis=1)
+
+    # Hiệu y - x: điểm càng gần góc trên-phải thì hiệu càng nhỏ (x lớn, y nhỏ)
+    hieu = diem[:, 1] - diem[:, 0]
+
+    # Lấy 4 điểm theo 4 hướng
+    trai_tren = diem[np.argmin(tong)]   # tổng nhỏ nhất
+    phai_tren = diem[np.argmin(hieu)]   # y - x nhỏ nhất
+    phai_duoi = diem[np.argmax(tong)]   # tổng lớn nhất
+    trai_duoi = diem[np.argmax(hieu)]   # y - x lớn nhất
+
+    # Trả mảng 4 dòng (mỗi dòng là 1 điểm) đúng thứ tự
+    return np.array([trai_tren, phai_tren, phai_duoi, trai_duoi], dtype=np.float32)
+
+
+# Hàm phụ trợ: tính chiều rộng thực, chiều cao thực của khung từ 4 góc
+def _kich_thuoc_khung(cac_diem):
+    """Trả về (chiều rộng thực, chiều cao thực) của khung dựa trên độ dài 4 cạnh."""
+    # Sắp xếp 4 điểm cho đúng thứ tự trước khi tính
+    diem = _sap_xep_4_diem(cac_diem)
+
+    # Độ dài 4 cạnh của khung (dùng khoảng cách thẳng giữa 2 điểm)
+    canh_tren = float(np.linalg.norm(diem[1] - diem[0]))
+    canh_phai = float(np.linalg.norm(diem[2] - diem[1]))
+    canh_duoi = float(np.linalg.norm(diem[3] - diem[2]))
+    canh_trai = float(np.linalg.norm(diem[0] - diem[3]))
+
+    # Chiều rộng thực = trung bình 2 cạnh ngang (trên + dưới)
+    rong_thuc = (canh_tren + canh_duoi) / 2.0
+    # Chiều cao thực = trung bình 2 cạnh dọc (phải + trái)
+    cao_thuc = (canh_phai + canh_trai) / 2.0
+
+    # Trả về cặp (rộng, cao)
+    return rong_thuc, cao_thuc
+
+
+# Hàm phụ trợ: tính tỉ lệ cạnh dài / cạnh ngắn của khung
+def _ti_le_khung(cac_diem):
+    """Trả về tỉ lệ cạnh dài / cạnh ngắn của khung; không tính được thì trả None."""
+    # Lấy chiều rộng thực và chiều cao thực của khung
+    rong_thuc, cao_thuc = _kich_thuoc_khung(cac_diem)
+
+    # Cạnh ngắn là cạnh nhỏ hơn trong hai cạnh
+    canh_ngan = min(rong_thuc, cao_thuc)
+
+    # Nếu cạnh ngắn <= 0 thì không chia được
+    if canh_ngan <= 0:
+        # Trả None để nơi gọi bỏ qua khung này
+        return None
+
+    # Tỉ lệ = cạnh dài chia cạnh ngắn (thẻ CCCD chuẩn khoảng 1.585)
+    return max(rong_thuc, cao_thuc) / canh_ngan
+
+
+# G4.05: tìm 4 góc của thẻ CCCD lớn nhất trong ảnh
+def tim_4_goc(anh):
+    """Tìm 4 góc thẻ CCCD trong ảnh; trả mảng (4, 2) theo thứ tự trên-trái,
+    trên-phải, dưới-phải, dưới-trái hoặc None nếu không tìm thấy.
+
+    Cách làm: chuyển xám -> làm mờ nhẹ -> Canny dò cạnh -> findContours lấy
+    đường bao -> approxPolyDP xấp xỉ thành đa giác -> nhận khung 4 đỉnh lồi,
+    đủ diện tích và có tỉ lệ cạnh dài/cạnh ngắn giống thẻ.
+    """
+    # Bọc trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Ảnh None / không phải mảng numpy / rỗng / không đủ 2 chiều thì không xử lý được
+        if anh is None or not isinstance(anh, np.ndarray) or anh.size == 0 or anh.ndim < 2:
+            # Ghi log cảnh báo ngắn gọn (không có dữ liệu ảnh/CCCD)
+            cau_hinh_logger().warning("Không tìm được 4 góc: ảnh đầu vào không hợp lệ")
+            # Trả None để nơi gọi giữ nguyên ảnh gốc đi tiếp
+            return None
+
+        # Đổi ảnh sang xám (ảnh xám thì giữ nguyên)
+        anh_xam = sang_xam(anh)
+
+        # Không có ảnh xám thì không dò được cạnh
+        if anh_xam is None:
+            # Trả None để không làm sập chương trình
+            return None
+
+        # Làm mờ nhẹ để giảm nhiễu trước khi dò cạnh
+        anh_mo = cv2.GaussianBlur(anh_xam, (5, 5), 0)
+
+        # Đọc 2 ngưỡng Canny từ config.py
+        nguong_thap = CAU_HINH["canny_nguong_thap"]
+        nguong_cao = CAU_HINH["canny_nguong_cao"]
+
+        # Dò các cạnh trong ảnh bằng Canny
+        anh_bien = cv2.Canny(anh_mo, nguong_thap, nguong_cao)
+
+        # Tìm các đường bao ngoài cùng (bỏ đường bao nằm bên trong)
+        cac_duong_bao, _ = cv2.findContours(anh_bien, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        # Không có đường bao nào thì không tìm thấy thẻ
+        if not cac_duong_bao:
+            # Trả None theo quy ước
+            return None
+
+        # Diện tích toàn ảnh (số điểm ảnh)
+        dien_tich_anh = float(anh_xam.shape[0] * anh_xam.shape[1])
+
+        # Ngưỡng diện tích tối thiểu để coi là thẻ (bỏ qua chữ, chi tiết nhỏ)
+        dien_tich_toi_thieu = CAU_HINH["ti_le_dien_tich_the"] * dien_tich_anh
+
+        # Đọc sai lệch xấp xỉ đa giác và khoảng tỉ lệ thẻ từ config.py
+        sai_lech = CAU_HINH["sai_lech_da_giac"]
+        ti_le_min = CAU_HINH["ti_le_the_toi_thieu"]
+        ti_le_max = CAU_HINH["ti_le_the_toi_da"]
+
+        # Sắp xếp các đường bao theo diện tích giảm dần (lớn nhất trước)
+        cac_duong_bao = sorted(cac_duong_bao, key=cv2.contourArea, reverse=True)
+
+        # Duyệt từng đường bao để tìm khung thẻ hợp lệ
+        for duong_bao in cac_duong_bao:
+            # Đường bao nhỏ hơn ngưỡng thì bỏ qua
+            if cv2.contourArea(duong_bao) < dien_tich_toi_thieu:
+                # Vì đã sắp xếp giảm dần nên các đường bao sau cũng nhỏ hơn -> dừng luôn
+                break
+
+            # Tính chu vi đường bao (True = đường bao khép kín)
+            chu_vi = cv2.arcLength(duong_bao, True)
+
+            # Chu vi phải dương mới xấp xỉ được
+            if chu_vi <= 0:
+                # Xét đường bao tiếp theo
+                continue
+
+            # Xấp xỉ đường bao thành đa giác ít đỉnh (epsilon = tỉ lệ x chu vi)
+            da_giac = cv2.approxPolyDP(duong_bao, sai_lech * chu_vi, True)
+
+            # Chỉ nhận đa giác có đúng 4 đỉnh và là tứ giác lồi
+            if len(da_giac) != 4 or not cv2.isContourConvex(da_giac):
+                # Không phải khung chữ nhật -> xét đường bao tiếp theo
+                continue
+
+            # Sắp xếp 4 đỉnh theo thứ tự trên-trái, trên-phải, dưới-phải, dưới-trái
+            cac_goc = _sap_xep_4_diem(da_giac)
+
+            # Tính tỉ lệ cạnh dài / cạnh ngắn của khung vừa tìm được
+            ti_le = _ti_le_khung(cac_goc)
+
+            # Chỉ nhận khung có tỉ lệ giống thẻ CCCD (tránh nhận nhầm bàn, tờ giấy...)
+            if ti_le is None or ti_le < ti_le_min or ti_le > ti_le_max:
+                # Khung không đạt -> bỏ và xét khung tiếp theo
+                continue
+
+            # Đạt mọi điều kiện -> trả về 4 góc
+            return cac_goc
+
+        # Duyệt hết các đường bao mà không có khung nào đạt -> trả None
+        return None
+
+    except Exception as loi:
+        # Lỗi bất ngờ thì ghi log (chỉ loại lỗi) và trả None
+        cau_hinh_logger().warning("Lỗi khi tìm 4 góc thẻ: %s", type(loi).__name__)
+        # Trả None để không làm sập chương trình
+        return None
+
+
+# G4.05: vẽ 4 góc lên bản sao ảnh để kiểm tra bằng mắt
+def ve_4_goc(anh, cac_goc):
+    """Vẽ đường viền xanh, chấm đỏ 4 góc và số thứ tự 0-3 lên bản sao ảnh.
+
+    Trả về ảnh mới (không sửa ảnh truyền vào) hoặc None nếu đầu vào không hợp lệ.
+    """
+    # Bọc trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Kiểm tra ảnh đầu vào hợp lệ
+        if anh is None or not isinstance(anh, np.ndarray) or anh.size == 0 or anh.ndim < 2:
+            # Ghi log cảnh báo ngắn gọn
+            cau_hinh_logger().warning("Không vẽ được 4 góc: ảnh đầu vào không hợp lệ")
+            # Trả None để nơi gọi biết là không vẽ được
+            return None
+
+        # Không có tọa độ góc thì không vẽ được
+        if cac_goc is None:
+            # Trả None để nơi gọi biết là không vẽ được
+            return None
+
+        # Sắp xếp 4 điểm cho đúng thứ tự (dùng lại hàm phụ trợ)
+        diem = _sap_xep_4_diem(cac_goc)
+
+        # Ảnh xám (2 chiều) thì đổi sang ảnh màu để vẽ chấm đỏ/đường xanh
+        if anh.ndim == 2:
+            # Đổi xám sang BGR trên một bản sao
+            anh_ve = cv2.cvtColor(anh, cv2.COLOR_GRAY2BGR)
+        # Ảnh 1 kênh dạng (cao, rộng, 1) cũng đổi sang ảnh màu
+        elif anh.ndim == 3 and anh.shape[2] == 1:
+            # Bỏ chiều kênh thừa rồi đổi sang BGR
+            anh_ve = cv2.cvtColor(anh[:, :, 0], cv2.COLOR_GRAY2BGR)
+        # Ảnh có kênh trong suốt (BGRA) thì bỏ kênh trong suốt
+        elif anh.ndim == 3 and anh.shape[2] == 4:
+            # Đổi BGRA sang BGR
+            anh_ve = cv2.cvtColor(anh, cv2.COLOR_BGRA2BGR)
+        # Ảnh màu BGR bình thường
+        elif anh.ndim == 3 and anh.shape[2] == 3:
+            # Sao chép ra mảng mới để không sửa ảnh gốc
+            anh_ve = anh.copy()
+        # Các dạng ảnh khác không hỗ trợ vẽ
+        else:
+            # Ghi log cảnh báo ngắn gọn
+            cau_hinh_logger().warning("Không vẽ được 4 góc: dạng ảnh không hỗ trợ")
+            # Trả None để nơi gọi xử lý an toàn
+            return None
+
+        # Tọa độ 4 góc dạng số nguyên để vẽ
+        diem_nguyen = np.round(diem).astype(np.int32).reshape((-1, 1, 2))
+
+        # Vẽ đường viền xanh lá nối 4 góc (True = nối điểm cuối về điểm đầu)
+        cv2.polylines(anh_ve, [diem_nguyen], True, (0, 255, 0), 3)
+
+        # Duyệt từng góc để vẽ chấm đỏ và số thứ tự
+        for thu_tu, (x, y) in enumerate(diem_nguyen.reshape(-1, 2)):
+            # Vẽ chấm tròn đỏ tại đỉnh (bán kính 8, tô đặc)
+            cv2.circle(anh_ve, (int(x), int(y)), 8, (0, 0, 255), -1)
+            # In số thứ tự góc (0=trên-trái, 1=trên-phải, 2=dưới-phải, 3=dưới-trái)
+            cv2.putText(
+                anh_ve,
+                str(thu_tu),
+                (int(x) + 10, int(y) - 10),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.0,
+                (0, 255, 255),
+                2,
+            )
+
+        # Trả ảnh đã vẽ (là mảng mới, ảnh gốc không đổi)
+        return anh_ve
+
+    except Exception as loi:
+        # Lỗi bất ngờ thì ghi log (chỉ loại lỗi) và trả None
+        cau_hinh_logger().warning("Lỗi khi vẽ 4 góc: %s", type(loi).__name__)
+        # Trả None để không làm sập chương trình
+        return None
+
+
+# G4.06: nắn thẳng thẻ về khung chữ nhật chuẩn theo 4 góc
+def nan_thang(anh, cac_goc):
+    """Nắn phẳng thẻ theo 4 góc về khung chữ nhật chuẩn (config: 1000x630).
+
+    - Thẻ chụp dọc (chiều cao thực > chiều rộng thực): nắn sang khung dọc rồi
+      xoay 90 độ theo chiều kim đồng hồ để về khung ngang, không bị kéo méo.
+    - Không sửa ảnh gốc: luôn trả ảnh mới (hoặc None nếu đầu vào không hợp lệ).
+    """
+    # Bọc trong try/except để lỗi bất ngờ không làm sập chương trình
+    try:
+        # Kiểm tra ảnh đầu vào hợp lệ
+        if anh is None or not isinstance(anh, np.ndarray) or anh.size == 0 or anh.ndim < 2:
+            # Ghi log cảnh báo ngắn gọn
+            cau_hinh_logger().warning("Không nắn được thẻ: ảnh đầu vào không hợp lệ")
+            # Trả None để nơi gọi giữ ảnh gốc đi tiếp
+            return None
+
+        # Không có 4 góc thì không nắn được
+        if cac_goc is None:
+            # Ghi log cảnh báo ngắn gọn
+            cau_hinh_logger().warning("Không nắn được thẻ: chưa có 4 góc")
+            # Trả None để nơi gọi giữ ảnh gốc đi tiếp
+            return None
+
+        # Đổi 4 góc thành mảng số thực và kiểm tra có đúng 4 điểm (8 số) không
+        diem = np.array(cac_goc, dtype=np.float32)
+        # Mảng rỗng hoặc không đủ 8 số (4 điểm x 2 tọa độ) là không hợp lệ
+        if diem.size != 8:
+            # Ghi log cảnh báo ngắn gọn
+            cau_hinh_logger().warning("Không nắn được thẻ: tọa độ 4 góc không hợp lệ")
+            # Trả None để nơi gọi giữ ảnh gốc đi tiếp
+            return None
+
+        # Sắp xếp 4 góc đúng thứ tự (kể cả khi nơi gọi truyền sai thứ tự)
+        diem = _sap_xep_4_diem(diem)
+
+        # Kiểm tra khung có diện tích dương (không bị trùng điểm / thẳng hàng)
+        dien_tich_khung = cv2.contourArea(diem.reshape((-1, 1, 2)))
+        # Khung diện tích <= 0 thì không nắn được
+        if dien_tich_khung <= 0:
+            # Ghi log cảnh báo ngắn gọn
+            cau_hinh_logger().warning("Không nắn được thẻ: 4 góc tạo thành khung rỗng")
+            # Trả None để nơi gọi giữ ảnh gốc đi tiếp
+            return None
+
+        # Tính chiều rộng thực và chiều cao thực của khung từ 4 góc
+        rong_thuc, cao_thuc = _kich_thuoc_khung(diem)
+
+        # Thẻ chụp dọc khi chiều cao thực lớn hơn chiều rộng thực
+        chup_doc = cao_thuc > rong_thuc
+
+        # Lấy kích thước thẻ chuẩn trong config.py (1000 x 630)
+        rong_chuan = int(CAU_HINH["the_rong_chuan"])
+        cao_chuan = int(CAU_HINH["the_cao_chuan"])
+
+        # Nếu thẻ chụp dọc: nắn tạm sang khung dọc (rộng = 630, cao = 1000)
+        if chup_doc:
+            # Đổi chỗ rộng/cao để giữ đúng tỉ lệ trước khi xoay
+            rong_dich, cao_dich = cao_chuan, rong_chuan
+        # Thẻ nằm ngang bình thường: nắn thẳng sang khung ngang 1000 x 630
+        else:
+            # Dùng đúng kích thước chuẩn
+            rong_dich, cao_dich = rong_chuan, cao_chuan
+
+        # 4 điểm đích trên ảnh kết quả (4 góc của hình chữ nhật)
+        diem_dich = np.array(
+            [
+                [0, 0],
+                [rong_dich - 1, 0],
+                [rong_dich - 1, cao_dich - 1],
+                [0, cao_dich - 1],
+            ],
+            dtype=np.float32,
+        )
+
+        # Tính ma trận biến đổi phối cảnh từ 4 góc thẻ sang 4 góc chữ nhật
+        ma_tran = cv2.getPerspectiveTransform(diem, diem_dich)
+
+        # Nắn ảnh bằng phép biến đổi phối cảnh (trả về mảng mới)
+        ket_qua = cv2.warpPerspective(
+            anh,
+            ma_tran,
+            (rong_dich, cao_dich),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+
+        # Thẻ chụp dọc: xoay 90 độ theo chiều kim đồng hồ để về khung ngang 1000 x 630
+        if chup_doc:
+            # Xoay ảnh đã nắn; nếu ảnh thật bị ngược chiều thì đổi sang ROTATE_90_COUNTERCLOCKWISE
+            ket_qua = cv2.rotate(ket_qua, cv2.ROTATE_90_CLOCKWISE)
+
+        # Trả ảnh thẻ đã nắn thẳng (không sửa ảnh gốc)
+        return ket_qua
+
+    except Exception as loi:
+        # Lỗi bất ngờ thì ghi log (chỉ loại lỗi) và trả None
+        cau_hinh_logger().warning("Lỗi khi nắn thẳng thẻ: %s", type(loi).__name__)
+        # Trả None để không làm sập chương trình
+        return None
+
+
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
 if __name__ == "__main__":
     # Thư mục gốc dự án và thư mục chứa ảnh mẫu
     goc = Path(__file__).resolve().parent.parent
     thu_muc_mau = goc / "data" / "samples"
+
+    # Thứ tự nhóm ảnh mẫu giống thứ tự trong data/samples/labels.csv
+    thu_tu_nhom = ["ro_net", "mo", "nghieng", "choi", "co_qr", "khong_qr", "thieu_goc", "toi"]
 
     # 1. Thử sang_xam với ảnh màu, ảnh đã xám và ảnh None
     print("Kiểm tra sang_xam:")
@@ -503,7 +854,198 @@ if __name__ == "__main__":
     print(f"  - Ảnh None -> {tang_tuong_phan(None)} (mong đợi None)")
     print(f"  - luoi=(0, 8) -> {tang_tuong_phan(anh_thu, luoi=(0, 8))} (mong đợi None)")
 
-    # 5. Bảng số đo theo từng nhóm ảnh mẫu để kiểm tra ngưỡng trong config.py
+    # 5. Thử tim_4_goc và lưu ảnh vẽ 4 góc vào output/goc/ để xem bằng mắt
+    print()
+    print("Kiểm tra tim_4_goc và lưu ảnh vẽ góc vào output/goc/:")
+    # Thư mục lưu ảnh vẽ góc (output/ đã nằm trong .gitignore, không commit)
+    thu_muc_goc = goc / "output" / "goc"
+    # Tạo thư mục nếu chưa có
+    thu_muc_goc.mkdir(parents=True, exist_ok=True)
+    # Vài ảnh đại diện: rõ, nghiêng, chói (dự kiến None), thiếu góc (dự kiến None)
+    cac_anh_tim_goc = [
+        ("ro_net/ro_net_01.jpg", "ảnh rõ, thẳng"),
+        ("nghieng/nghieng_01.jpg", "ảnh nghiêng 8 độ"),
+        ("nghieng/nghieng_04.png", "ảnh nghiêng -14 độ"),
+        ("choi/choi_01.jpg", "ảnh chói (dự kiến không thấy)"),
+        ("thieu_goc/thieu_goc_01.jpg", "ảnh thiếu góc (dự kiến không thấy)"),
+    ]
+    # Duyệt từng ảnh để tìm 4 góc
+    for duong_dan_tuong_doi, mo_ta in cac_anh_tim_goc:
+        # Đọc ảnh an toàn
+        anh = doc_anh(thu_muc_mau / duong_dan_tuong_doi)
+        # Bỏ qua ảnh không đọc được
+        if anh is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không đọc được ảnh")
+            # Sang ảnh tiếp theo
+            continue
+        # Tìm 4 góc thẻ trong ảnh
+        cac_goc = tim_4_goc(anh)
+        # Không tìm thấy thì in thông báo (nơi ghép sau sẽ giữ ảnh gốc đi tiếp)
+        if cac_goc is None:
+            # In rõ ảnh này không có 4 góc, không coi là lỗi
+            print(f"  - {duong_dan_tuong_doi} ({mo_ta}): không tìm thấy 4 góc")
+            # Sang ảnh tiếp theo
+            continue
+        # Ghép tọa độ 4 góc thành chuỗi để in
+        toa_do = ", ".join(f"({int(x)},{int(y)})" for x, y in cac_goc)
+        # In tọa độ theo đúng thứ tự trên-trái, trên-phải, dưới-phải, dưới-trái
+        print(f"  - {duong_dan_tuong_doi} ({mo_ta}): 4 góc = {toa_do}")
+        # Vẽ 4 góc lên bản sao ảnh (ảnh gốc không đổi)
+        anh_ve = ve_4_goc(anh, cac_goc)
+        # Lưu ảnh vẽ góc nếu vẽ thành công
+        if anh_ve is not None:
+            # Mã hóa ảnh PNG trong bộ nhớ
+            ok, bo_nho = cv2.imencode(".png", anh_ve)
+            # Chỉ ghi file khi mã hóa thành công
+            if ok:
+                # Tên file lấy theo tên ảnh gốc (ví dụ nghieng_01_goc.png)
+                ten_anh = Path(duong_dan_tuong_doi).stem
+                # Ghi ảnh xuống đĩa
+                (thu_muc_goc / f"{ten_anh}_goc.png").write_bytes(bo_nho.tobytes())
+    # In nơi lưu ảnh để mở xem bằng mắt
+    print(f"  - Đã lưu ảnh vẽ góc trong: {thu_muc_goc}")
+    # Thử ảnh None: phải trả None, không sập
+    print(f"  - Ảnh None -> {tim_4_goc(None)} (mong đợi None)")
+
+    # Bảng tỉ lệ tìm thấy 4 góc theo từng nhóm ảnh mẫu
+    print()
+    print("Tỉ lệ tìm thấy 4 góc theo nhóm ảnh mẫu:")
+    # In dòng tiêu đề bảng
+    print(f"{'Nhóm':<12} {'Tìm thấy':>10} {'Tổng':>6}")
+    # Duyệt từng nhóm ảnh mẫu
+    for ten_nhom in thu_tu_nhom:
+        # Thư mục của nhóm ảnh
+        thu_muc_nhom = thu_muc_mau / ten_nhom
+        # Bỏ qua nếu thư mục không tồn tại
+        if not thu_muc_nhom.is_dir():
+            continue
+        # Đếm số ảnh đọc được và số ảnh tìm thấy 4 góc
+        tong_anh = 0
+        so_thay = 0
+        # Lấy các file ảnh trong nhóm theo thứ tự tên
+        for duong_dan in sorted(thu_muc_nhom.iterdir()):
+            # Chỉ xử lý file ảnh hợp lệ
+            if not duong_dan.is_file() or duong_dan.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+                continue
+            # Đọc ảnh an toàn
+            anh = doc_anh(duong_dan)
+            # Bỏ qua ảnh không đọc được
+            if anh is None:
+                continue
+            # Tăng số ảnh đọc được
+            tong_anh += 1
+            # Tìm 4 góc, có kết quả thì tăng số ảnh tìm thấy
+            if tim_4_goc(anh) is not None:
+                so_thay += 1
+        # In tỉ lệ của nhóm (ví dụ 4/4)
+        print(f"{ten_nhom:<12} {so_thay:>10} {tong_anh:>6}")
+
+    # 6. Thử nan_thang: nắn thẳng ảnh nghiêng + ca thẻ chụp dọc (xoay trong bộ nhớ)
+    print()
+    print("Kiểm tra nan_thang và lưu ảnh nắn vào output/nan_thang/:")
+    # Thư mục lưu ảnh đã nắn (output/ đã nằm trong .gitignore, không commit)
+    thu_muc_nan = goc / "output" / "nan_thang"
+    # Tạo thư mục nếu chưa có
+    thu_muc_nan.mkdir(parents=True, exist_ok=True)
+    # Các ảnh mẫu đưa vào nắn thẳng
+    cac_anh_nan = [
+        ("ro_net/ro_net_01.jpg", "ảnh rõ, thẳng"),
+        ("nghieng/nghieng_01.jpg", "ảnh nghiêng 8 độ"),
+        ("nghieng/nghieng_02.png", "ảnh nghiêng -10 độ"),
+        ("nghieng/nghieng_03.jpg", "ảnh nghiêng 12 độ"),
+        ("nghieng/nghieng_04.png", "ảnh nghiêng -14 độ"),
+    ]
+    # Duyệt từng ảnh: tìm 4 góc rồi nắn thẳng
+    for duong_dan_tuong_doi, mo_ta in cac_anh_nan:
+        # Đọc ảnh an toàn
+        anh = doc_anh(thu_muc_mau / duong_dan_tuong_doi)
+        # Bỏ qua ảnh không đọc được
+        if anh is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không đọc được ảnh")
+            # Sang ảnh tiếp theo
+            continue
+        # Tìm 4 góc thẻ
+        cac_goc = tim_4_goc(anh)
+        # Không tìm thấy 4 góc thì giữ nguyên ảnh gốc để đi tiếp, không coi là lỗi
+        if cac_goc is None:
+            # In rõ là bỏ qua ảnh này, không phải lỗi
+            print(f"  - {duong_dan_tuong_doi} ({mo_ta}): không tìm thấy 4 góc -> giữ ảnh gốc, bỏ qua")
+            # Sang ảnh tiếp theo
+            continue
+        # Nắn thẳng thẻ theo 4 góc vừa tìm được
+        anh_nan = nan_thang(anh, cac_goc)
+        # Bỏ qua nếu nắn không được
+        if anh_nan is None:
+            # In lý do ngắn gọn
+            print(f"  - {duong_dan_tuong_doi}: không nắn được")
+            # Sang ảnh tiếp theo
+            continue
+        # Tên file lấy theo tên ảnh gốc
+        ten_anh = Path(duong_dan_tuong_doi).stem
+        # Mã hóa ảnh đã nắn PNG trong bộ nhớ
+        ok, bo_nho = cv2.imencode(".png", anh_nan)
+        # Chỉ ghi file khi mã hóa thành công
+        if ok:
+            # Ghi ảnh đã nắn xuống đĩa
+            (thu_muc_nan / f"{ten_anh}_nan_thang.png").write_bytes(bo_nho.tobytes())
+        # In kích thước trước/sau và tên file đã lưu
+        print(
+            f"  - {duong_dan_tuong_doi} ({mo_ta}): {anh.shape[:2]} -> {anh_nan.shape[:2]}; "
+            f"lưu {ten_anh}_nan_thang.png"
+        )
+
+    # Ca thẻ chụp dọc: xoay ảnh mẫu 90 độ trong bộ nhớ (không ghi ảnh dọc ra đĩa)
+    anh_goc = doc_anh(thu_muc_mau / "ro_net" / "ro_net_01.jpg")
+    # Chỉ chạy khi đọc được ảnh mẫu
+    if anh_goc is not None:
+        # Xoay 90 độ ngược chiều kim đồng hồ để mô phỏng ảnh thẻ chụp dọc
+        anh_doc = cv2.rotate(anh_goc, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        # Tìm 4 góc trên ảnh thẻ chụp dọc
+        cac_goc_doc = tim_4_goc(anh_doc)
+        # Chỉ nắn khi tìm thấy 4 góc
+        if cac_goc_doc is not None:
+            # Nắn thẳng thẻ chụp dọc (hàm tự xoay 90 độ để về khung ngang 1000x630)
+            anh_nan_doc = nan_thang(anh_doc, cac_goc_doc)
+            # Chỉ lưu khi nắn thành công
+            if anh_nan_doc is not None:
+                # Lưu ảnh thẻ dọc đã nắn về khung ngang
+                ok, bo_nho = cv2.imencode(".png", anh_nan_doc)
+                # Ghi file nếu mã hóa thành công
+                if ok:
+                    # Tên file minh họa riêng cho ca thẻ chụp dọc
+                    (thu_muc_nan / "the_chup_doc_nan_thang.png").write_bytes(bo_nho.tobytes())
+                # Vẽ 4 góc của ảnh thẻ chụp dọc để kiểm tra bằng mắt
+                anh_ve_doc = ve_4_goc(anh_doc, cac_goc_doc)
+                # Chỉ lưu khi vẽ thành công
+                if anh_ve_doc is not None:
+                    # Mã hóa ảnh vẽ góc
+                    ok_v, bo_nho_v = cv2.imencode(".png", anh_ve_doc)
+                    # Ghi file nếu mã hóa thành công
+                    if ok_v:
+                        # Ghi vào thư mục output/goc/
+                        (thu_muc_goc / "the_chup_doc_goc.png").write_bytes(bo_nho_v.tobytes())
+                # In kích thước ảnh dọc và ảnh sau khi nắn (mong đợi về (630, 1000))
+                print(
+                    f"  - Thẻ chụp dọc (xoay 90 độ trong bộ nhớ): {anh_doc.shape[:2]} -> "
+                    f"{anh_nan_doc.shape[:2]}; lưu the_chup_doc_nan_thang.png, the_chup_doc_goc.png"
+                )
+            # Nắn không được thì in thông báo
+            else:
+                # In lý do ngắn gọn
+                print("  - Thẻ chụp dọc: nan_thang trả None")
+        # Không tìm thấy 4 góc thì in thông báo
+        else:
+            # In lý do ngắn gọn
+            print("  - Thẻ chụp dọc: không tìm thấy 4 góc")
+    # In nơi lưu ảnh để mở xem bằng mắt
+    print(f"  - Đã lưu ảnh nắn thẳng trong: {thu_muc_nan}")
+    # Thử ảnh None và thiếu 4 góc: phải trả None, không sập
+    print(f"  - Ảnh None -> {nan_thang(None, None)} (mong đợi None)")
+    print(f"  - 4 góc None -> {nan_thang(anh_thu, None)} (mong đợi None)")
+
+    # 7. Bảng số đo theo từng nhóm ảnh mẫu để kiểm tra ngưỡng trong config.py
     print()
     print("Ngưỡng hiện tại trong config.py (CAU_HINH):")
     # In các ngưỡng liên quan để tiện đối chiếu với bảng bên dưới
@@ -519,10 +1061,21 @@ if __name__ == "__main__":
         f"clahe_gioi_han_cat={CAU_HINH['clahe_gioi_han_cat']}, "
         f"clahe_luoi={CAU_HINH['clahe_luoi']}"
     )
+    # In thêm các giá trị tìm góc và nắn thẻ (G4.05 - G4.06) để tiện đối chiếu
+    print(
+        f"  canny_nguong_thap={CAU_HINH['canny_nguong_thap']}, "
+        f"canny_nguong_cao={CAU_HINH['canny_nguong_cao']}, "
+        f"ti_le_dien_tich_the={CAU_HINH['ti_le_dien_tich_the']}, "
+        f"sai_lech_da_giac={CAU_HINH['sai_lech_da_giac']}"
+    )
+    print(
+        f"  ti_le_the_toi_thieu={CAU_HINH['ti_le_the_toi_thieu']}, "
+        f"ti_le_the_toi_da={CAU_HINH['ti_le_the_toi_da']}, "
+        f"the_rong_chuan={CAU_HINH['the_rong_chuan']}, "
+        f"the_cao_chuan={CAU_HINH['the_cao_chuan']}"
+    )
     print()
     print("Bảng số đo theo nhóm ảnh mẫu:")
-    # Thứ tự nhóm giống thứ tự trong data/samples/labels.csv
-    thu_tu_nhom = ["ro_net", "mo", "nghieng", "choi", "co_qr", "khong_qr", "thieu_goc", "toi"]
     # In dòng tiêu đề bảng
     print(f"{'Nhóm':<12} {'Số ảnh':>6} {'Nét min':>10} {'Nét max':>10} {'Sáng min':>10} {'Sáng max':>10}")
     # Duyệt từng nhóm ảnh mẫu
