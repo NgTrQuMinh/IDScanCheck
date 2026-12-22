@@ -7,7 +7,8 @@ ra màn hình.
 
 Chức năng:
 - In phiên bản Python, paddleocr, paddlepaddle.
-- Khởi tạo PaddleOCR hỗ trợ tiếng Việt (lang="vi") một lần duy nhất.
+- Khởi tạo PaddleOCR hỗ trợ tiếng Việt một lần duy nhất (từ G5.06 dùng cặp
+  model PP-OCRv6_small_det + PP-OCRv6_small_rec; trước đó là medium).
 - Chạy ocr.predict() 2 lần liên tiếp trên cùng ảnh và in thời gian từng lần
   (lần đầu có thể chậm hơn do tải/khởi tạo model).
 - In từng dòng chữ nhận diện được kèm độ tin cậy, sau đó in thống kê:
@@ -21,8 +22,8 @@ Lưu ý cấu hình:
   import paddleocr để tránh lỗi oneDNN/MKLDNN.
 - Thử thực tế 22/12/2026 với PaddleOCR 3.8.0: lang="vi" tự chọn model
   PP-OCRv6_medium_det + PP-OCRv6_medium_rec; thử thêm ocr_version="PP-OCRv5"
-  (latin_PP-OCRv5_mobile_rec) cho kết quả dấu tiếng Việt kém hơn, nên giữ
-  cấu hình mặc định lang="vi" (không truyền ocr_version).
+  (latin_PP-OCRv5_mobile_rec) cho kết quả dấu tiếng Việt kém hơn. Từ G5.06
+  chuyển hẳn sang cặp model small (truyền model name thì PaddleOCR bỏ qua lang).
 - 3 model phụ (xoay trang, nắn cong, hướng dòng chữ) đang TẮT vì ảnh mẫu giả
   đã thẳng. Với ảnh điện thoại thật có thể cần bật lại (G5.03 cân nhắc).
 - Không ghi nội dung OCR vào file log; chỉ in ra màn hình.
@@ -59,16 +60,19 @@ ANH_MAC_DINH = GOC_DU_AN / "data" / "samples" / "ro_net" / "ro_net_01.jpg"
 
 # Hàm khởi tạo PaddleOCR tiếng Việt, trả về (doi_tuong_ocr, thoi_gian_giay)
 def tao_ocr():
-    """Khởi tạo PaddleOCR lang='vi' một lần duy nhất và đo thời gian khởi tạo."""
+    """Khởi tạo PaddleOCR với cặp model small một lần duy nhất và đo thời gian khởi tạo."""
     # Import ở đây để chắc chắn biến môi trường MKLDNN đã được đặt trước đó
     from paddleocr import PaddleOCR
 
     # Ghi lại thời điểm bắt đầu khởi tạo model
     bat_dau = time.perf_counter()
     # Khởi tạo OCR tiếng Việt; tắt 3 model phụ cho ảnh mẫu đã thẳng
+    # (G5.06: chọn cặp model small; chỉ định model name thì PaddleOCR bỏ qua `lang`)
     ocr = PaddleOCR(
-        # Ngôn ngữ tiếng Việt (PaddleOCR tự chọn model phù hợp)
-        lang="vi",
+        # Model phát hiện vùng chữ bản small
+        text_detection_model_name="PP-OCRv6_small_det",
+        # Model nhận dạng chữ bản small
+        text_recognition_model_name="PP-OCRv6_small_rec",
         # Tắt model phân loại hướng trang (ảnh mẫu đã đúng chiều)
         use_doc_orientation_classify=False,
         # Tắt model nắn cong trang (ảnh CCCD phẳng, không cong như sách)
@@ -256,7 +260,7 @@ def main():
 
     # In thông báo bắt đầu khởi tạo model
     print()
-    print("Đang khởi tạo PaddleOCR (lang='vi')...")
+    print("Đang khởi tạo PaddleOCR (PP-OCRv6_small_det/rec)...")
     # Khởi tạo OCR một lần duy nhất
     ocr, thoi_gian_tao = tao_ocr()
     # In thời gian khởi tạo model

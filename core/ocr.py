@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Đọc chữ trên ảnh CCCD bằng PaddleOCR tiếng Việt (G5.03–G5.05).
+"""Đọc chữ trên ảnh CCCD bằng PaddleOCR tiếng Việt và tách trường (G5.03–G5.06).
 
-Gồm 3 hàm chính:
+Gồm 4 hàm chính:
 - ocr_anh(anh):
     - Trả về list[dict] các dòng chữ nhận diện được, mỗi dòng có 3 khóa:
       {"text": str, "do_tin_cay": float | None, "toa_do": [[x, y] x 4]}.
@@ -18,6 +18,14 @@ Gồm 3 hàm chính:
     - Trả về danh sách các dòng có độ tin cậy DƯỚI ngưỡng (hoặc thiếu tin cậy)
       để đưa vào nhóm "Cần xem lại"; mặc định dùng CAU_HINH["nguong_tin_cay_ocr"].
     - Đầu vào None hoặc sai kiểu -> trả [].
+- tach_truong_tu_ocr(cac_dong, ten_file=""):
+    - Tách 8 trường của BanGhi từ các dòng chữ OCR bằng nhãn + regex
+      (G5.06, chưa dùng AI): so_cccd, ho_ten, ngay_sinh, gioi_tinh, que_quan,
+      noi_thuong_tru, ngay_cap, ngay_het_han; gán nguon="ocr",
+      do_tin_cay_truong theo từng trường, do_tin_cay chung = nhỏ nhất.
+    - Trường không tìm thấy để None, tuyệt đối không đoán.
+    - Đầu vào None/sai kiểu -> trả None; danh sách hợp lệ nhưng không tách được
+      trường nào -> trả BanGhi toàn None (nguon="ocr"), không tạo ly_do.
 
 Lưu ý quan trọng:
 - Kết quả của preprocess() từng không cải thiện OCR trên ảnh mẫu (G5.02);
@@ -25,6 +33,9 @@ Lưu ý quan trọng:
 - Trên Windows CPU phải đặt PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False trước khi
   import paddleocr để tránh lỗi oneDNN/MKLDNN; PaddleOCR chỉ được import bên
   trong hàm khởi tạo model, không import ở top-level.
+- Từ G5.06 dùng cặp model nhỏ hơn PP-OCRv6_small_det + PP-OCRv6_small_rec
+  (nhanh hơn ~3,7 lần so với medium trên 3 ảnh mẫu khảo sát G5.03; đo toàn bộ
+  30 ảnh ở G5.07 thấy dấu tiếng Việt vẫn sai/thiếu nhiều ở tên và địa chỉ).
 - Ngưỡng đọc từ config.CAU_HINH (không hard-code trong file này).
 - Kể từ 22/12/2026, dữ liệu OCR không tự lên "Chắc chắn" (cờ
   bat_ocr_tu_chac_chan = False trong CAU_HINH); phần phân loại sẽ áp dụng ở G7.
@@ -33,14 +44,16 @@ Cách chạy thử (chỉ dùng ảnh mẫu giả, vì script in nguyên văn ch
     .\\venv\\Scripts\\python.exe -X utf8 core\\ocr.py
 Kết quả mong đợi: in cảnh báo dữ liệu, `ocr_anh: 11 dòng` (ảnh mẫu rõ),
 in thử 3 dòng đầu kèm độ tin cậy và 4 đỉnh tọa độ, `sap_xep_dong: 11 dòng`,
-`lay_canh_bao_ocr (ngưỡng 0.8): 0 dòng dưới ngưỡng`, rồi 3 dòng kiểm tra
-đầu vào lỗi đều trả None/[].
+`lay_canh_bao_ocr (ngưỡng 0.8): ... dòng dưới ngưỡng`, in 8 trường tách được
+từ ảnh mẫu (nguon=ocr), rồi các dòng kiểm tra đầu vào lỗi đều trả None/[].
 """
 
 import math
 import os
+import re
 import statistics
 import sys
+import unicodedata
 from pathlib import Path
 
 import cv2
@@ -58,6 +71,7 @@ if __package__ in (None, ""):
 from config import CAU_HINH, NGUONG_TIN_CAY_OCR
 from core.image_io import doc_anh
 from core.logger import cau_hinh_logger
+from core.models import BanGhi
 
 # Biến toàn cục giữ đối tượng PaddleOCR duy nhất (khởi tạo lười ở lần gọi đầu)
 _bo_doc_ocr = None
@@ -99,8 +113,12 @@ def _lay_ocr():
     # Khởi tạo OCR tiếng Việt; tắt 3 model phụ vì ảnh mẫu giả đã thẳng
     # (với ảnh điện thoại thật có thể cần bật lại ở bước sau)
     _bo_doc_ocr = PaddleOCR(
-        # Ngôn ngữ tiếng Việt; PaddleOCR 3.8 tự chọn PP-OCRv6_medium_det/rec
-        lang="vi",
+        # G5.06: chỉ định rõ cặp model nhỏ; truyền model name thì PaddleOCR bỏ qua `lang`
+        # (nên không truyền lang để tránh cảnh báo "lang and ocr_version will be ignored")
+        # Model phát hiện vùng chữ bản small (nhanh hơn medium ~3,7 lần)
+        text_detection_model_name="PP-OCRv6_small_det",
+        # Model nhận dạng chữ bản small (đổi từ medium ở G5.06; xem kết quả G5.07)
+        text_recognition_model_name="PP-OCRv6_small_rec",
         # Tắt phân loại hướng trang (ảnh mẫu đã đúng chiều)
         use_doc_orientation_classify=False,
         # Tắt nắn cong trang (thẻ CCCD phẳng)
@@ -600,6 +618,413 @@ def lay_canh_bao_ocr(ket_qua_ocr, nguong=None):
     return cac_dong_canh_bao
 
 
+# G5.06: danh sách 8 trường của BanGhi cần tách từ văn bản OCR
+TRUONG_OCR = (
+    "so_cccd",
+    "ho_ten",
+    "ngay_sinh",
+    "gioi_tinh",
+    "que_quan",
+    "noi_thuong_tru",
+    "ngay_cap",
+    "ngay_het_han",
+)
+
+# Từ điển mẫu nhãn in trên thẻ (viết KHÔNG DẤU, chữ thường) cho từng trường.
+# Mỗi trường có nhiều mẫu: tiếng Việt, tiếng Anh in kèm trên thẻ và vài dạng OCR hay gặp.
+_MAU_NHAN = {
+    # "Họ và tên", "Họ tên", "Full name" (OCR có thể đọc "H và tên", "Ho va ten"...)
+    "ho_ten": (
+        r"\bh\s*(?:o\s*)?va\s*ten\b",
+        r"\bho\s*ten\b",
+        r"\bfull\s*name\b",
+    ),
+    # "Ngày sinh", "Date of birth"
+    "ngay_sinh": (
+        r"\bngay\s*sinh\b",
+        r"\bdate\s*of\s*birth\b",
+    ),
+    # "Giới tính", "Sex" (OCR có thể đọc "Giói tính")
+    "gioi_tinh": (
+        r"\bgioi\s*tinh\b",
+        r"\bsex\b",
+    ),
+    # "Quê quán", "Place of origin"
+    "que_quan": (
+        r"\bque\s*quan\b",
+        r"\bplace\s*of\s*origin\b",
+    ),
+    # "Nơi thường trú", "Place of residence" (OCR có thể đọc "Nơi thưòng trú")
+    "noi_thuong_tru": (
+        r"\bnoi\s*thuong\s*tru\b",
+        r"\bplace\s*of\s*residence\b",
+    ),
+    # "Ngày cấp", "Date of issue" (OCR có thể mất chữ "ấ" thành "Ngày cp")
+    "ngay_cap": (
+        r"\bngay\s*c[a-z]*p\b",
+        r"\bdate\s*of\s*issue\b",
+    ),
+    # "Có giá trị đến", "Ngày hết hạn", "Date of expiry"
+    "ngay_het_han": (
+        r"\bco\s*gia\s*tri\s*den\b",
+        r"\bco\s*gia\s*tr[a-z]*\s*d[a-z]*n\b",
+        r"\bngay\s*het\s*han\b",
+        r"\bdate\s*of\s*expiry\b",
+    ),
+}
+
+# Các mẫu dòng đánh dấu/mẫu giả/tên thẻ: gặp thì dừng gom dòng tiếp theo
+_MAU_DUNG_GOM = (
+    r"^\s*mau\s*gia\b",
+    r"\bthu\s*nghiem\b",
+    r"\bcong\s*hoa\b",
+    r"\bcan\s*cuoc\b",
+    r"\bquoc\s*tich\b",
+    r"\bnationality\b",
+)
+
+# Các trường có giá trị là ngày (cần tách bằng regex ngày)
+_TRUONG_NGAY = ("ngay_sinh", "ngay_cap", "ngay_het_han")
+
+# Các trường có thể xuống dòng (cần gom thêm dòng tiếp theo không có nhãn)
+_TRUONG_NHIEU_DONG = ("que_quan", "noi_thuong_tru")
+
+
+# Hàm bỏ dấu tiếng Việt, đổi Đ -> D, trả chữ thường nhưng GIỮ NGUYÊN ĐỘ DÀI chuỗi
+def _bo_dau_giu_do_dai(chuoi):
+    """Trả chuỗi đã bỏ dấu, chữ thường, cùng độ dài để cắt đúng vị trí trên chuỗi gốc."""
+    # Chuẩn hóa NFC trước để mỗi ký tự tiếng Việt là 1 ký tự (không bị tách dấu rời)
+    chuoi_nfc = unicodedata.normalize("NFC", str(chuoi))
+    # Danh sách ký tự sau khi bỏ dấu
+    ket_qua = []
+    # Xử lý từng ký tự
+    for ky_tu in chuoi_nfc:
+        # Đ/đ không tách dấu được bằng NFD nên đổi thẳng sang d
+        if ky_tu in ("đ", "Đ"):
+            # Thêm d thường (1 ký tự, giữ độ dài)
+            ket_qua.append("d")
+            # Sang ký tự tiếp theo
+            continue
+        # Tách dấu bằng NFD rồi lấy ký tự gốc đầu tiên
+        tach_dau = unicodedata.normalize("NFD", ky_tu)
+        # Ký tự gốc là phần tử đầu (nếu rỗng thì giữ ký tự ban đầu)
+        goc = tach_dau[0] if tach_dau else ky_tu
+        # Đổi sang chữ thường và thêm vào kết quả
+        ket_qua.append(goc.lower())
+    # Ghép lại thành chuỗi không dấu, cùng độ dài với chuỗi NFC ban đầu
+    return "".join(ket_qua)
+
+
+# Hàm tìm nhãn của một trường trên dòng đã bỏ dấu; ưu tiên lần xuất hiện cuối (gần giá trị)
+def _tim_nhan(chuoi_khong_dau, ten_truong):
+    """Trả match của nhãn gần cuối dòng (thường là nhãn tiếng Anh) hoặc None."""
+    # Match tốt nhất tìm được
+    match_tot_nhat = None
+    # Duyệt các mẫu nhãn của trường
+    for mau in _MAU_NHAN.get(ten_truong, ()):
+        # Tìm mọi lần xuất hiện mẫu trên dòng đã bỏ dấu
+        for match in re.finditer(mau, chuoi_khong_dau):
+            # Nếu chưa có hoặc match này bắt đầu muộn hơn (gần phần giá trị hơn)
+            if match_tot_nhat is None or match.start() > match_tot_nhat.start():
+                # Ghi nhận match tốt hơn
+                match_tot_nhat = match
+    # Trả match tìm được (hoặc None)
+    return match_tot_nhat
+
+
+# Hàm lấy phần giá trị sau nhãn trên cùng dòng (từ sau dấu hai chấm nếu có)
+def _phan_sau_nhan(chuoi_goc, match_nhan):
+    """Trả phần chuỗi sau nhãn (ưu tiên sau dấu ':'); không sửa chuỗi gốc."""
+    # Vị trí ngay sau nhãn
+    vi_tri = match_nhan.end()
+    # Tìm dấu hai chấm từ sau nhãn đến hết dòng
+    vi_tri_hai_cham = chuoi_goc.find(":", vi_tri)
+    # Nếu có dấu hai chấm thì giá trị bắt đầu sau nó
+    if vi_tri_hai_cham != -1:
+        # Lấy phần sau dấu hai chấm
+        phan = chuoi_goc[vi_tri_hai_cham + 1 :]
+    # Không có dấu hai chấm thì lấy ngay sau nhãn
+    else:
+        # Lấy phần sau vị trí kết thúc nhãn
+        phan = chuoi_goc[vi_tri:]
+    # Bỏ khoảng trắng và dấu phân cách thừa ở đầu/cuối
+    return phan.strip(" \t:;/-")
+
+
+# Hàm tách ngày dạng dd/mm/yyyy (chấp nhận -, ., ddmmyyyy) từ một chuỗi
+def _tach_ngay(chuoi):
+    """Trả ngày đã đưa về dd/mm/yyyy nếu tìm thấy mẫu ngày; không thấy trả None."""
+    # Tìm ngày có phân cách /, -, . (cho phép khoảng trắng quanh phân cách)
+    match = re.search(
+        r"(?<!\d)(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})(?!\d)", chuoi
+    )
+    # Nếu tìm thấy thì đưa ngày/tháng về 2 chữ số
+    if match:
+        # Lấy 3 nhóm ngày, tháng, năm
+        ngay, thang, nam = match.groups()
+        # Ghép lại thành dd/mm/yyyy
+        return f"{int(ngay):02d}/{int(thang):02d}/{nam}"
+    # Dự phòng: dạng 8 chữ số liền ddmmyyyy
+    match = re.search(r"(?<!\d)(\d{2})(\d{2})(\d{4})(?!\d)", chuoi)
+    # Nếu đúng mẫu 8 chữ số thì chèn dấu /
+    if match:
+        # Trả về dd/mm/yyyy
+        return f"{match.group(1)}/{match.group(2)}/{match.group(3)}"
+    # Không tìm thấy ngày hợp lệ theo mẫu nào
+    return None
+
+
+# Hàm tách giới tính Nam/Nữ từ phần giá trị sau nhãn (so khớp không dấu)
+def _tach_gioi_tinh(chuoi):
+    """Trả 'Nam' hoặc 'Nữ' nếu nhận ra từ rõ ràng; không nhận ra trả None."""
+    # Bỏ dấu chuỗi giá trị để so khớp được cả "Nũ", "Nữ", "Nu"
+    chuoi_khong_dau = _bo_dau_giu_do_dai(chuoi)
+    # Tìm từ nam hoặc nu đứng riêng (không nằm giữa từ khác)
+    match = re.search(r"(?<![a-z])(nam|nu)(?![a-z])", chuoi_khong_dau)
+    # Không tìm thấy thì để trống, không đoán
+    if not match:
+        return None
+    # nam -> Nam
+    if match.group(1) == "nam":
+        return "Nam"
+    # nu -> Nữ (dạng không dấu của Nữ/Nũ)
+    return "Nữ"
+
+
+# Hàm lấy độ tin cậy an toàn của một dòng đã lọc
+def _diem_dong_an_toan(dong):
+    """Trả float độ tin cậy hoặc None nếu dòng thiếu/sai kiểu."""
+    # Đọc khóa do_tin_cay rồi kiểm tra hợp lệ
+    return _diem_tin_cay_an_toan(dong.get("do_tin_cay"))
+
+
+# Hàm gộp độ tin cậy của nhiều dòng: có dòng None thì coi cả trường là None
+def _gop_diem_nhieu_dong(cac_diem):
+    """Trả độ tin cậy nhỏ nhất; nếu có None hoặc danh sách rỗng thì trả None."""
+    # Không có dòng nào thì không có độ tin cậy
+    if not cac_diem:
+        return None
+    # Chỉ cần một dòng thiếu tin cậy thì cả trường coi như chưa chắc
+    if any(diem is None for diem in cac_diem):
+        return None
+    # Trả độ tin cậy nhỏ nhất (thận trọng)
+    return min(cac_diem)
+
+
+# Hàm tách số CCCD: tìm đúng dãy 12 chữ số (ưu tiên phần sau dấu hai chấm của nhãn Số/No.)
+def _tach_so_cccd(cac_dong):
+    """Trả (chuoi_12_so, do_tin_cay) hoặc (None, None) nếu không tìm thấy."""
+    # Duyệt các dòng theo thứ tự đã sắp xếp
+    for dong in cac_dong:
+        # Văn bản gốc của dòng (đã chuẩn hóa NFC và bỏ khoảng trắng hai đầu)
+        van_ban = dong["text"]
+        # Ưu tiên phần sau dấu hai chấm (dòng "Số / No.: 001088245328")
+        if ":" in van_ban:
+            # Lấy phần sau dấu hai chấm đầu tiên
+            phan_sau = van_ban.split(":", 1)[1]
+            # Chỉ bỏ khoảng trắng và dấu chấm theo quy tắc chuẩn hóa số CCCD
+            phan_sach = re.sub(r"[\s.]", "", phan_sau)
+            # Tìm đúng 12 chữ số ở đầu phần giá trị
+            match = re.match(r"^(\d{12})(?!\d)", phan_sach)
+            # Nếu đủ 12 chữ số thì trả luôn
+            if match:
+                # Trả số CCCD và độ tin cậy của dòng chứa nó
+                return match.group(1), _diem_dong_an_toan(dong)
+        # Dự phòng: tìm dãy 12 chữ số liền nhau ở bất kỳ đâu trên dòng
+        match = re.search(r"(?<!\d)(\d{12})(?!\d)", van_ban)
+        # Nếu tìm thấy thì trả số CCCD và độ tin cậy của dòng
+        if match:
+            # Trả về kết quả
+            return match.group(1), _diem_dong_an_toan(dong)
+    # Không tìm thấy dãy 12 chữ số nào
+    return None, None
+
+
+# Hàm kiểm tra một dòng có phải nhãn của trường nào khác / dòng đánh dấu cần dừng gom không
+def _la_dong_dung_gom(chuoi_khong_dau):
+    """Trả True nếu dòng là nhãn trường khác, tiêu đề hoặc dòng đánh dấu mẫu giả."""
+    # Dừng nếu dòng khớp mẫu đánh dấu/tiêu đề
+    for mau in _MAU_DUNG_GOM:
+        # Nếu khớp thì dừng gom
+        if re.search(mau, chuoi_khong_dau):
+            return True
+    # Dừng nếu dòng chứa nhãn của bất kỳ trường nào
+    for ten_truong in _MAU_NHAN:
+        # Có nhãn nào trên dòng không
+        if _tim_nhan(chuoi_khong_dau, ten_truong) is not None:
+            return True
+    # Không phải dòng cần dừng
+    return False
+
+
+# Hàm tách một trường theo nhãn (dùng chung cho các trường trừ so_cccd)
+def _tach_truong_theo_nhan(cac_dong, ten_truong):
+    """Trả (gia_tri, do_tin_cay) của trường; không tìm thấy trả (None, None)."""
+    # Duyệt từng dòng theo thứ tự đọc
+    for vi_tri_dong, dong in enumerate(cac_dong):
+        # Chuỗi gốc đã chuẩn hóa NFC
+        chuoi_goc = dong["text"]
+        # Chuỗi bỏ dấu cùng độ dài để tìm nhãn
+        chuoi_khong_dau = _bo_dau_giu_do_dai(chuoi_goc)
+        # Tìm nhãn của trường trên dòng này
+        match_nhan = _tim_nhan(chuoi_khong_dau, ten_truong)
+        # Không có nhãn thì xét dòng tiếp theo
+        if match_nhan is None:
+            continue
+        # Lấy phần giá trị nằm sau nhãn trên cùng dòng
+        phan_gia_tri = _phan_sau_nhan(chuoi_goc, match_nhan)
+
+        # Các trường ngày: tách bằng regex ngày
+        if ten_truong in _TRUONG_NGAY:
+            # Tìm ngày trong phần giá trị sau nhãn
+            gia_tri = _tach_ngay(phan_gia_tri)
+            # Tìm thấy thì trả kèm độ tin cậy của dòng
+            if gia_tri is not None:
+                # Trả kết quả
+                return gia_tri, _diem_dong_an_toan(dong)
+            # Không có ngày trên dòng này thì xét dòng khác (không đoán)
+            continue
+
+        # Trường giới tính: tách Nam/Nữ
+        if ten_truong == "gioi_tinh":
+            # Nhận dạng giới tính từ phần giá trị
+            gia_tri = _tach_gioi_tinh(phan_gia_tri)
+            # Tìm thấy thì trả kèm độ tin cậy
+            if gia_tri is not None:
+                # Trả kết quả
+                return gia_tri, _diem_dong_an_toan(dong)
+            # Không nhận ra thì xét dòng khác
+            continue
+
+        # Các trường có thể xuống dòng: gom thêm dòng tiếp theo không có nhãn
+        if ten_truong in _TRUONG_NHIEU_DONG:
+            # Danh sách các mảnh chữ của trường
+            cac_manh = []
+            # Thêm phần trên dòng nhãn nếu có
+            if phan_gia_tri:
+                # Thêm mảnh đầu tiên
+                cac_manh.append(phan_gia_tri)
+            # Danh sách độ tin cậy của các dòng thuộc trường
+            cac_diem = [_diem_dong_an_toan(dong)]
+            # Xét các dòng kế tiếp
+            for dong_sau in cac_dong[vi_tri_dong + 1 :]:
+                # Chuỗi không dấu của dòng sau
+                sau_khong_dau = _bo_dau_giu_do_dai(dong_sau["text"])
+                # Gặp nhãn trường khác/tiêu đề/dòng đánh dấu thì dừng gom
+                if _la_dong_dung_gom(sau_khong_dau):
+                    break
+                # Gom dòng tiếp theo vào giá trị của trường
+                cac_manh.append(dong_sau["text"])
+                # Ghi thêm độ tin cậy của dòng tiếp theo
+                cac_diem.append(_diem_dong_an_toan(dong_sau))
+            # Nối các mảnh bằng một dấu cách
+            gia_tri = " ".join(cac_manh).strip()
+            # Có giá trị thì trả kèm độ tin cậy nhỏ nhất
+            if gia_tri:
+                # Trả kết quả
+                return gia_tri, _gop_diem_nhieu_dong(cac_diem)
+            # Không có chữ nào thì xét dòng khác
+            continue
+
+        # Các trường còn lại (họ tên): lấy giá trị trên cùng dòng
+        if phan_gia_tri:
+            # Trả giá trị và độ tin cậy của dòng
+            return phan_gia_tri, _diem_dong_an_toan(dong)
+    # Không tìm thấy nhãn/giá trị nào
+    return None, None
+
+
+# G5.06: tách các trường CCCD từ danh sách dòng OCR bằng nhãn + regex (chưa dùng AI)
+def tach_truong_tu_ocr(cac_dong, ten_file=""):
+    """Tách trường từ dòng OCR, trả BanGhi (nguon='ocr'); đầu vào lỗi trả None."""
+    # None là đầu vào lỗi (không phải danh sách rỗng hợp lệ)
+    if cac_dong is None:
+        # Ghi log ngắn, không ghi nội dung OCR
+        cau_hinh_logger().warning("tach_truong_tu_ocr: đầu vào là None")
+        # Trả None để nơi gọi biết đầu vào lỗi
+        return None
+    # Đầu vào phải là danh sách hoặc tuple các dòng chữ
+    if not isinstance(cac_dong, (list, tuple)):
+        # Ghi log cảnh báo
+        cau_hinh_logger().warning("tach_truong_tu_ocr: đầu vào không phải danh sách")
+        # Trả None
+        return None
+
+    # Lọc và chuẩn hóa nhẹ các dòng hợp lệ (không sửa dữ liệu gốc của nơi gọi)
+    cac_dong_sach = []
+    # Duyệt từng phần tử đầu vào
+    for dong in cac_dong:
+        # Bỏ qua phần tử không phải dict
+        if not isinstance(dong, dict):
+            continue
+        # Lấy nội dung chữ
+        chu = dong.get("text")
+        # Chỉ nhận chuỗi
+        if not isinstance(chu, str):
+            continue
+        # Chuẩn hóa NFC và bỏ khoảng trắng đầu/cuối
+        chu = unicodedata.normalize("NFC", chu).strip()
+        # Bỏ qua dòng rỗng
+        if not chu:
+            continue
+        # Lưu dòng đã chuẩn hóa kèm độ tin cậy đã kiểm tra an toàn
+        cac_dong_sach.append(
+            {
+                "text": chu,
+                "do_tin_cay": _diem_tin_cay_an_toan(dong.get("do_tin_cay")),
+            }
+        )
+
+    # Tên file đưa vào bản ghi; không phải chuỗi thì để rỗng
+    ten_file_an_toan = ten_file if isinstance(ten_file, str) else ""
+    # Tạo bản ghi mới với nguồn là OCR (các trường mặc định None)
+    ban_ghi = BanGhi(ten_file=ten_file_an_toan, nguon="ocr")
+    # Từ điển độ tin cậy theo từng trường (chỉ ghi trường có số hợp lệ)
+    diem_truong = {}
+    # Danh sách độ tin cậy của các trường đã tách được
+    cac_diem_truong = []
+    # Cờ đánh dấu có trường tách được nhưng thiếu độ tin cậy
+    co_truong_thieu_diem = False
+
+    # Duyệt từng trường cần tách
+    for ten_truong in TRUONG_OCR:
+        # Số CCCD tách bằng regex 12 chữ số riêng
+        if ten_truong == "so_cccd":
+            # Gọi hàm tách số CCCD
+            gia_tri, do_tin_cay = _tach_so_cccd(cac_dong_sach)
+        # Các trường còn lại tách theo nhãn trên thẻ
+        else:
+            # Gọi hàm tách theo nhãn
+            gia_tri, do_tin_cay = _tach_truong_theo_nhan(cac_dong_sach, ten_truong)
+        # Trường không tìm thấy thì để None (không đoán)
+        if gia_tri is None:
+            continue
+        # Gán giá trị vào bản ghi
+        setattr(ban_ghi, ten_truong, gia_tri)
+        # Nếu dòng nguồn có độ tin cậy hợp lệ thì lưu theo trường
+        if do_tin_cay is not None:
+            # Ghi độ tin cậy của trường (làm tròn nhẹ cho gọn)
+            diem_truong[ten_truong] = float(do_tin_cay)
+            # Thêm vào danh sách để tính độ tin cậy chung
+            cac_diem_truong.append(float(do_tin_cay))
+        # Ngược lại trường đã tách nhưng không có độ tin cậy
+        else:
+            # Đánh dấu để độ tin cậy chung là None (chưa chắc)
+            co_truong_thieu_diem = True
+
+    # Lưu độ tin cậy theo từng trường nếu có ít nhất một trường có số hợp lệ
+    ban_ghi.do_tin_cay_truong = diem_truong if diem_truong else None
+    # Độ tin cậy chung = nhỏ nhất trong các trường; thiếu số/không tách được trường nào -> None
+    if co_truong_thieu_diem or not cac_diem_truong:
+        # Chưa chắc hoặc không có trường nào
+        ban_ghi.do_tin_cay = None
+    else:
+        # Lấy giá trị nhỏ nhất (thận trọng)
+        ban_ghi.do_tin_cay = min(cac_diem_truong)
+    # Trả bản ghi; không tạo ly_do (phần phân loại làm ở G7)
+    return ban_ghi
+
+
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
 if __name__ == "__main__":
     # Cảnh báo dữ liệu: script in nguyên văn chữ OCR nên chỉ dùng ảnh giả/đã che
@@ -651,6 +1076,36 @@ if __name__ == "__main__":
         diem = "None" if dong["do_tin_cay"] is None else f"{dong['do_tin_cay']:.3f}"
         # In dòng bị cảnh báo
         print(f"  - tin_cay={diem} | text={dong['text']}")
+
+    # G5.06: tách trường từ các dòng đã sắp xếp và in thử (chỉ ảnh mẫu giả)
+    ban_ghi = tach_truong_tu_ocr(ket_qua_da_sap_xep, ten_file=duong_dan_anh.name)
+    # Nếu không tách được (đầu vào lỗi) thì thông báo
+    if ban_ghi is None:
+        print("tach_truong_tu_ocr: None")
+    else:
+        # In thông tin chung của bản ghi
+        print(
+            f"tach_truong_tu_ocr: nguon={ban_ghi.nguon} | "
+            f"do_tin_cay={ban_ghi.do_tin_cay}"
+        )
+        # In từng trường đã tách (trường không tìm thấy để None)
+        for ten_truong in TRUONG_OCR:
+            # Lấy giá trị của trường
+            gia_tri = getattr(ban_ghi, ten_truong)
+            # Độ tin cậy riêng của trường (nếu có)
+            diem_rieng = (ban_ghi.do_tin_cay_truong or {}).get(ten_truong)
+            # Định dạng độ tin cậy
+            diem_chuoi = "None" if diem_rieng is None else f"{diem_rieng:.3f}"
+            # In tên trường, giá trị và độ tin cậy
+            print(f"  {ten_truong}: {gia_tri!r} | tin_cay={diem_chuoi}")
+        # In thử các trường hợp đầu vào lỗi/rỗng
+        print("tach_truong_tu_ocr(None) ->", tach_truong_tu_ocr(None))
+        print(
+            "tach_truong_tu_ocr([]) -> nguon=",
+            tach_truong_tu_ocr([]).nguon,
+            "| so_cccd=",
+            tach_truong_tu_ocr([]).so_cccd,
+        )
 
     # Kiểm tra nhanh các đầu vào lỗi theo quy ước trả None/[]
     print("ocr_anh(None) ->", ocr_anh(None))
