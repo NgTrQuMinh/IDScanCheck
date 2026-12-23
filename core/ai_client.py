@@ -281,13 +281,15 @@ def _chuan_hoa_dia_chi_ai(dia_chi_goc, api_key):
     return dia_chi, None
 
 
-# G6.03/G6.04: đọc cấu hình AI từ .env/biến môi trường, kiểm tra hợp lệ
-def doc_cau_hinh_ai(bien_moi_truong=None):
+# G6.03/G6.04 + G0.07: đọc cấu hình AI từ .env/biến môi trường, kiểm tra hợp lệ
+def doc_cau_hinh_ai(bien_moi_truong=None, bat_buoc_api_key=False):
     """Đọc cấu hình AI, trả (dict cấu hình, None) hoặc (None, lý do tiếng Việt).
 
     Khi `bien_moi_truong` là None: đọc file .env ở gốc dự án (không ghi đè biến
     môi trường đã có) rồi đọc os.environ. Khi truyền dict: chỉ đọc dict đó
     (dùng cho kiểm thử offline, không đụng .env thật).
+    Khi `bat_buoc_api_key=True`: báo lỗi dễ hiểu nếu thiếu API_KEY với địa chỉ
+    không phải máy cục bộ (mặc định False để giữ tương thích model cục bộ).
     """
     # Chỉ nạp .env khi không truyền bảng biến môi trường giả
     if bien_moi_truong is None:
@@ -357,6 +359,19 @@ def doc_cau_hinh_ai(bien_moi_truong=None):
     # Địa chỉ không hợp lệ/không an toàn thì trả lỗi, không gọi mạng
     if ly_do_dia_chi:
         return None, ly_do_dia_chi
+    # G0.07: nếu nơi gọi yêu cầu bắt buộc có key thì kiểm tra thêm
+    if bat_buoc_api_key and not api_key:
+        # Các tên máy cục bộ được phép để trống key (model chạy trên máy)
+        cac_may_cuc_bo = ("localhost", "127.0.0.1", "::1")
+        # Tách tên máy từ địa chỉ đã chuẩn hóa
+        ten_may = (urlparse(dia_chi_day_du).hostname or "").lower()
+        # Chỉ báo thiếu key khi địa chỉ không phải máy cục bộ
+        if ten_may not in cac_may_cuc_bo:
+            return (
+                None,
+                "Thiếu API_KEY; hãy điền API_KEY của nhà cung cấp vào file .env "
+                "(chỉ đặt trong .env, không đưa lên Git).",
+            )
     # Gom cấu hình đã kiểm tra để dùng khi gọi API
     cau_hinh = {
         # Tên nhà cung cấp sau khi chuẩn hóa
@@ -1254,6 +1269,33 @@ def _tu_kiem_tra_offline():
     # AI_JSON_MODE giá trị lạ
     cau_hinh, ly_do = doc_cau_hinh_ai({"MODEL_NAME": "model-gia", "AI_JSON_MODE": "2"})
     kiem_tra("cấu hình: AI_JSON_MODE sai báo lỗi", cau_hinh is None and "AI_JSON_MODE" in (ly_do or ""))
+    # G0.07: bắt buộc API_KEY thì thiếu key với dịch vụ cloud báo lỗi dễ hiểu
+    cau_hinh, ly_do = doc_cau_hinh_ai(
+        {"MODEL_NAME": "model-gia", "AI_PROVIDER": "gemini"},
+        bat_buoc_api_key=True,
+    )
+    kiem_tra(
+        "cấu hình G0.07: bắt buộc key, thiếu key cloud báo lỗi dễ hiểu",
+        cau_hinh is None and "Thiếu API_KEY" in (ly_do or "") and ".env" in (ly_do or ""),
+    )
+    # G0.07: bắt buộc API_KEY, model cục bộ vẫn được để trống key
+    cau_hinh, ly_do = doc_cau_hinh_ai(
+        {"MODEL_NAME": "model-gia", "AI_BASE_URL": "http://localhost:11434/v1"},
+        bat_buoc_api_key=True,
+    )
+    kiem_tra(
+        "cấu hình G0.07: model cục bộ được phép thiếu key dù bắt buộc key",
+        cau_hinh is not None and ly_do is None and cau_hinh["api_key"] == "",
+    )
+    # G0.07: bắt buộc API_KEY, có key cloud thì hợp lệ
+    cau_hinh, ly_do = doc_cau_hinh_ai(
+        {"MODEL_NAME": "model-gia", "API_KEY": khoa_gia},
+        bat_buoc_api_key=True,
+    )
+    kiem_tra(
+        "cấu hình G0.07: cloud có key hợp lệ khi bắt buộc key",
+        cau_hinh is not None and ly_do is None and cau_hinh["api_key"] == khoa_gia,
+    )
 
     # ------------------------------------------------------------
     # D. gọi AI: body, header, JSON mode, timeout, kết quả
