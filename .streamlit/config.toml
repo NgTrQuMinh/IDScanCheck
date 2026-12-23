@@ -1,0 +1,27 @@
+# .streamlit/config.toml - Cấu hình giao diện Streamlit cho IDScanCheck
+
+# Nhóm cấu hình chủ đề màu sắc và font chữ
+[theme]
+# Dùng chủ đề nền sáng
+base = "light"
+# Màu chủ đạo xanh dương nhạt (nút, thanh trượt, viền khi chọn)
+primaryColor = "#5B9BD5"
+# Màu nền chính của trang
+backgroundColor = "#FFFFFF"
+# Màu nền phụ cho ô nhập liệu, sidebar và các khối nội dung
+secondaryBackgroundColor = "#F3F7FC"
+# Màu chữ chính (xám đậm, dễ đọc trên nền trắng)
+textColor = "#1F2937"
+# Font chữ không chân (sans serif) cho toàn trang
+font = "sans-serif"
+# Bo góc chung cho các thành phần giao diện
+baseRadius = "0.5rem"
+# Bo góc riêng cho các nút bấm
+buttonRadius = "0.5rem"
+# Màu viền nhạt cho các khung và ô nhập liệu
+borderColor = "#DCE6F2"
+
+# Nhóm cấu hình máy chủ Streamlit
+[server]
+# Giới hạn dung lượng mỗi file tải lên tối đa 5 MB (chuẩn bị cho G8.05)
+maxUploadSize = 5
