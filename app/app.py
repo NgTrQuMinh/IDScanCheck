@@ -9,6 +9,24 @@ st.set_page_config(
     layout="centered",  # Bố cục gọn ở giữa màn hình
 )
 
+# Chèn đoạn CSS nhỏ để bo góc nút bấm và ẩn menu mặc định
+st.markdown(
+    """
+    <style>
+    /* Bo góc các nút bấm và nút tải file */
+    .stButton > button,
+    .stDownloadButton > button {
+        border-radius: 0.5rem;
+    }
+    /* Ẩn menu mặc định (ba chấm) ở góc trên bên phải */
+    #MainMenu {
+        visibility: hidden;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,  # Cho phép Streamlit hiểu đoạn HTML/CSS này
+)
+
 # Hiển thị tiêu đề chính của ứng dụng
 st.title("IDScanCheck")
 
