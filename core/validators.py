@@ -18,10 +18,15 @@ Gồm 4 hàm chính (theo docs/CLASSIFICATION_RULES.md mục 4 và mục 7):
     năm sinh) của số CCCD 12 chữ số với giới tính và năm sinh. Hợp lệ trả [] (dùng
     cho mã L08). Bỏ qua (trả []) khi số CCCD/ngày sinh chưa hợp lệ hoặc thiếu
     giới tính để các mã L06/L07/L01 tự xử lý.
-    QUY ƯỚC ĐANG DÙNG (theo tài liệu dự án, CẦN TỰ KIỂM CHỨNG NGUỒN CHÍNH THỨC):
+    QUY ƯỚC ĐÃ ĐỐI CHIẾU VỚI NGUỒN PHÁP LÝ (Phụ lục 3 Thông tư 07/2016/TT-BCA;
+    Thông tư 59/2021/TT-BCA dẫn chiếu Phụ lục III cùng bảng mã, nhưng đã hết hiệu
+    lực từ 01/07/2024 và các văn bản mới hơn chưa quy định lại bảng mã này):
         3 số đầu: mã tỉnh; chữ số thứ 4: 0 = Nam 1900–1999, 1 = Nữ 1900–1999,
-        2 = Nam 2000–2099, 3 = Nữ 2000–2099; chữ số thứ 5–6: 2 số cuối năm sinh.
-    Chỉ đối chiếu năm sinh trong 1900–2099; ngoài khoảng này trả [].
+        2 = Nam 2000–2099, 3 = Nữ 2000–2099, 4 = Nam 2100–2199, 5 = Nữ 2100–2199,
+        6 = Nam 2200–2299, 7 = Nữ 2200–2299, 8 = Nam 2300–2399, 9 = Nữ 2300–2399;
+        chữ số thứ 5–6: 2 số cuối năm sinh.
+    Chỉ đối chiếu năm sinh trong 1900–2399; ngoài khoảng này trả [].
+    Không áp dụng cho số CMND 9 số (ngoài phạm vi CCCD 12 chữ số của L06/L08).
 - doi_chieu_qr_ocr(ban_ghi_qr, ban_ghi_ocr) -> list[str]:
     So sánh từng trường QR với OCR sau khi chuẩn hóa nhẹ (NFC, bỏ/gộp khoảng
     trắng; None và rỗng coi như nhau). Trả danh sách tên trường khác nhau theo
@@ -78,17 +83,31 @@ MAU_NGAY_SINH = re.compile(r"^([0-9]{2})/([0-9]{2})/([0-9]{4})$")
 # Tập chữ số ASCII để đếm/kiểm tra ký tự số mà không phụ thuộc chữ số Unicode
 CHU_SO = "0123456789"
 
-# Quy ước chữ số thứ 4 của số CCCD: (giới tính, thế kỷ) -> chữ số cần có
-# CẦN TỰ KIỂM CHỨNG LẠI VỚI NGUỒN CHÍNH THỨC trước khi dùng dữ liệu thật
+# Quy ước chữ số thứ 4 của số CCCD: (giới tính, năm đầu thế kỷ) -> chữ số cần có
+# Theo bảng "Mã thế kỷ sinh, mã giới tính" tại Phụ lục 3 Thông tư 07/2016/TT-BCA
+# và Phụ lục III Thông tư 59/2021/TT-BCA (Thông tư 59/2021 đã hết hiệu lực từ
+# 01/07/2024; các văn bản hiện hành đã kiểm tra không quy định lại bảng mã này).
 MA_THE_KY_GIOI_TINH = {
-    # Nam sinh trong khoảng 1900-1999
+    # Nam sinh trong khoảng 1900-1999 (thế kỷ 20)
     ("Nam", 1900): "0",
-    # Nữ sinh trong khoảng 1900-1999
+    # Nữ sinh trong khoảng 1900-1999 (thế kỷ 20)
     ("Nữ", 1900): "1",
-    # Nam sinh trong khoảng 2000-2099
+    # Nam sinh trong khoảng 2000-2099 (thế kỷ 21)
     ("Nam", 2000): "2",
-    # Nữ sinh trong khoảng 2000-2099
+    # Nữ sinh trong khoảng 2000-2099 (thế kỷ 21)
     ("Nữ", 2000): "3",
+    # Nam sinh trong khoảng 2100-2199 (thế kỷ 22)
+    ("Nam", 2100): "4",
+    # Nữ sinh trong khoảng 2100-2199 (thế kỷ 22)
+    ("Nữ", 2100): "5",
+    # Nam sinh trong khoảng 2200-2299 (thế kỷ 23)
+    ("Nam", 2200): "6",
+    # Nữ sinh trong khoảng 2200-2299 (thế kỷ 23)
+    ("Nữ", 2200): "7",
+    # Nam sinh trong khoảng 2300-2399 (thế kỷ 24)
+    ("Nam", 2300): "8",
+    # Nữ sinh trong khoảng 2300-2399 (thế kỷ 24)
+    ("Nữ", 2300): "9",
 }
 
 # Thứ tự cố định các trường cần so sánh giữa bản ghi QR và bản ghi OCR (G7.06)
@@ -225,7 +244,7 @@ def doi_chieu_so_cccd(
     gioi_tinh: Optional[str],
     ngay_sinh: Optional[str],
 ) -> list[str]:
-    """Đối chiếu chữ số thứ 4 (giới tính/thế kỷ) và chữ số thứ 5–6 (năm sinh)."""
+    """Đối chiếu chữ số thứ 4 (giới tính/thế kỷ) và chữ số thứ 5–6 (năm sinh) cho năm 1900–2399."""
     # Chỉ đối chiếu khi số CCCD là chuỗi đúng 12 chữ số ASCII; sai thì để L06 xử lý
     if not isinstance(so_cccd, str) or MAU_SO_CCCD.fullmatch(so_cccd) is None:
         # Trả rỗng để không sinh thêm lý do L08 khi L06 đã báo số CCCD sai
@@ -260,12 +279,12 @@ def doi_chieu_so_cccd(
         return []
     # Lấy năm sinh thực tế từ ngày đã kiểm tra hợp lệ
     nam_sinh = ngay_sinh_date.year
-    # Chỉ có quy ước cho năm sinh 1900-2099; ngoài khoảng này không tự bịa quy ước
-    if nam_sinh < 1900 or nam_sinh > 2099:
-        # Trả rỗng để không báo sai khi chưa có quy ước cho thế kỷ khác
+    # Quy ước bảng mã áp dụng cho năm sinh 1900-2399 (các thế kỷ 20-24)
+    if nam_sinh < 1900 or nam_sinh > 2399:
+        # Ngoài phạm vi bảng mã thì trả rỗng, không tự bịa quy ước
         return []
-    # Xác định thế kỷ sinh: 1900 cho năm 1900-1999, 2000 cho năm 2000-2099
-    the_ky = 1900 if nam_sinh < 2000 else 2000
+    # Xác định năm đầu của thế kỷ sinh: 1900, 2000, 2100, 2200 hoặc 2300
+    the_ky = (nam_sinh // 100) * 100
     # Tra chữ số thứ 4 cần có theo giới tính và thế kỷ sinh
     ma_mong_doi = MA_THE_KY_GIOI_TINH[(gioi_tinh_chuan, the_ky)]
     # Lấy chữ số thứ 4 thực tế của số CCCD (vị trí 3 vì Python đếm từ 0)
@@ -548,6 +567,36 @@ if __name__ == "__main__":
             lambda kq: kq == [],
         ),
         (
+            "Nam sinh 2100 khớp chữ số thứ 4 là 4 và 2 số cuối 00",
+            "001400000001", "Nam", "01/01/2100",
+            lambda kq: kq == [],
+        ),
+        (
+            "Nữ sinh 2150 khớp chữ số thứ 4 là 5 và 2 số cuối 50",
+            "001550000001", "Nữ", "01/01/2150",
+            lambda kq: kq == [],
+        ),
+        (
+            "Nam sinh 2200 khớp chữ số thứ 4 là 6 và 2 số cuối 00",
+            "001600000001", "Nam", "01/01/2200",
+            lambda kq: kq == [],
+        ),
+        (
+            "Nữ sinh 2200 khớp chữ số thứ 4 là 7 và 2 số cuối 00",
+            "001700000001", "Nữ", "01/01/2200",
+            lambda kq: kq == [],
+        ),
+        (
+            "Nam sinh 2399 khớp chữ số thứ 4 là 8 và 2 số cuối 99",
+            "001899000001", "Nam", "31/12/2399",
+            lambda kq: kq == [],
+        ),
+        (
+            "Nữ sinh 2350 khớp chữ số thứ 4 là 9 và 2 số cuối 50",
+            "001950000001", "Nữ", "01/01/2350",
+            lambda kq: kq == [],
+        ),
+        (
             "giới tính Male chuẩn hóa thành Nam vẫn khớp",
             "001088245328", "Male", "18/02/1988",
             lambda kq: kq == [],
@@ -574,11 +623,19 @@ if __name__ == "__main__":
             ],
         ),
         (
-            "chữ số thứ 4 là 9 không thuộc quy ước báo sai giới tính/thế kỷ",
+            "chữ số thứ 4 là 9 nhưng Nam sinh 1988 báo sai giới tính/thế kỷ",
             "001988245328", "Nam", "18/02/1988",
             lambda kq: kq == [
                 "Số CCCD không khớp giới tính hoặc thế kỷ sinh "
                 "(chữ số thứ 4 là '9', cần '0' cho Nam sinh năm 1988)"
+            ],
+        ),
+        (
+            "Nam sinh 2100 nhưng chữ số thứ 4 là 2 báo sai thế kỷ",
+            "001200000001", "Nam", "01/01/2100",
+            lambda kq: kq == [
+                "Số CCCD không khớp giới tính hoặc thế kỷ sinh "
+                "(chữ số thứ 4 là '2', cần '4' cho Nam sinh năm 2100)"
             ],
         ),
         (
@@ -640,13 +697,13 @@ if __name__ == "__main__":
             lambda kq: kq == [],
         ),
         (
-            "năm sinh 1899 ngoài khoảng 1900-2099 thì bỏ qua",
+            "năm sinh 1899 ngoài khoảng 1900-2399 thì bỏ qua",
             "001099000001", "Nam", "01/01/1899",
             lambda kq: kq == [],
         ),
         (
-            "năm sinh 2100 ngoài khoảng 1900-2099 thì bỏ qua",
-            "001200000001", "Nam", "01/01/2100",
+            "năm sinh 2400 ngoài khoảng 1900-2399 thì bỏ qua",
+            "001400000001", "Nam", "01/01/2400",
             lambda kq: kq == [],
         ),
     ]
