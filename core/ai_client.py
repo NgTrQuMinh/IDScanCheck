@@ -391,6 +391,15 @@ def dat_lai_bo_dem_ai():
         _da_ghi_log_gioi_han = False
 
 
+# G6.06: đọc số lần gọi HTTP thật đã dùng trong lượt chạy (tính cả thử lại)
+def lay_so_lan_goi_ai():
+    """Trả số lần gửi HTTP thực tế trong lượt chạy hiện tại (an toàn đa luồng)."""
+    # Khóa bộ đếm để đọc giá trị nhất quán
+    with _khoa_bo_dem_ai:
+        # Trả số lần đã gọi
+        return _so_lan_goi_ai_trong_luot
+
+
 # G6.04: kiểm tra (không tăng) xem còn lượt gọi AI hay không
 def _con_luot_goi_ai(toi_da):
     """Trả True nếu bộ đếm hiện tại còn dưới giới hạn."""
@@ -1487,9 +1496,10 @@ def _tu_kiem_tra_offline():
         and "giới hạn" in (kq_3[1] or "")
         and kq_4[0] is None
         and len(cac_yeu_cau) == 2
-        and log_info_gia.call_count == 1,
+        and log_info_gia.call_count == 1
+        and lay_so_lan_goi_ai() == 2,
     )
-    # dat_lai_bo_dem_ai cho phép gọi lại sau khi đã đạt giới hạn
+    # dat_lai_bo_dem_ai đưa bộ đếm đọc được về 0
     with patch.object(module_hien_tai.logger, "info") as log_info_gia:
         urlopen_gia, cac_yeu_cau = tao_urlopen_thanh_cong(chuoi_json_sach)
         with patch.dict(os.environ, {"MODEL_NAME": "model-gia", "AI_TOI_DA_MOI_LAN_CHAY": "1"}, clear=True):
@@ -1511,8 +1521,13 @@ def _tu_kiem_tra_offline():
         and "giới hạn" in (kq_2[1] or "")
         and kq_3[0] == DU_LIEU_CCCD_GIA
         and len(cac_yeu_cau) == 2
-        and log_info_gia.call_count == 1,
+        and log_info_gia.call_count == 1
+        and lay_so_lan_goi_ai() == 1,
     )
+    # Đặt lại bộ đếm lần nữa để chắc chắn hàm đọc trả về 0
+    dat_lai_bo_dem_ai()
+    # Ghi kết quả kiểm tra bộ đếm sau khi đặt lại
+    kiem_tra("bộ đếm: dat_lai_bo_dem_ai đưa số lần gọi về 0", lay_so_lan_goi_ai() == 0)
     # Mặc định không đặt AI_TOI_DA_MOI_LAN_CHAY: chỉ 50 lần gọi được gửi, lần 51 bị chặn
     with patch.object(module_hien_tai.logger, "info") as log_info_gia:
         urlopen_gia, cac_yeu_cau = tao_urlopen_thanh_cong(chuoi_json_sach)
