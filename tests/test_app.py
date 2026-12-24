@@ -16,19 +16,26 @@ Kết quả mong đợi: toàn bộ test pass.
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 from streamlit.elements.progress import ProgressMixin
 from streamlit.testing.v1 import AppTest
 
+import app.app as app_module
 from app.app import (
     COT_DU_LIEU_BANG,
     COT_MA_BAN_GHI,
     COT_TEN_FILE,
+    KHOA_KET_QUA,
+    KHOA_MA_BAN_GHI,
+    KHOA_PHIEN_BAN_BANG,
     _ap_dung_sua_bang_chac_chan,
+    _chuyen_nhom_trong_ket_qua,
     _dam_bao_ma_ban_ghi,
     _tao_bang_chac_chan,
+    chuyen_nhom,
 )
 from core import pipeline
 from core.models import BanGhi, tao_ly_do
@@ -1475,3 +1482,187 @@ def test_g8_10_tab_chac_chan_co_bang_sua_va_nut_luu(mo_app, monkeypatch):
     assert _co_thong_bao(at, "Không có thay đổi nào để lưu.")
     # Kết quả vẫn giữ nguyên bản ghi ở nhóm Chắc chắn
     assert len(at.session_state["ket_qua"]["chac_chan"]) == 1
+
+
+# G8.13: hàm thuần chuyển đúng bản ghi theo mã, giữ nguyên bản ghi khác và mã cũ
+def test_g8_13_chuyen_nhom_trong_ket_qua_giu_nguyen_ban_ghi_khac():
+    """Kiểm tra chuyển nhóm thuần cập nhật trạng thái, mã và thứ tự bản ghi khác."""
+    # Ba bản ghi giả đại diện cho 3 nhóm khác nhau
+    ban_ghi_a = _tao_ban_ghi_chac_chan_mau("a.jpg", "001090000001")
+    # Bản ghi B đang cần xem lại
+    ban_ghi_b = BanGhi(ten_file="b.jpg", trang_thai="can_xem_lai")
+    # Bản ghi C đang chưa rõ
+    ban_ghi_c = BanGhi(ten_file="c.jpg", trang_thai="chua_ro")
+    # Kết quả ban đầu gồm đủ 3 nhóm
+    ket_qua = {
+        "chac_chan": [ban_ghi_a],
+        "can_xem_lai": [ban_ghi_b],
+        "chua_ro": [ban_ghi_c],
+    }
+    # Cấp mã định danh cho từng bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Ghi lại mã của bản ghi B trước khi chuyển
+    ma_b = bang_ma[id(ban_ghi_b)]
+    # Chuyển B từ Cần xem lại sang Chắc chắn
+    ket_qua_moi, da_chuyen = _chuyen_nhom_trong_ket_qua(
+        ket_qua, ma_b, bang_ma, "chac_chan"
+    )
+    # Phải báo đã chuyển thành công
+    assert da_chuyen is True
+    # B được thêm vào nhóm Chắc chắn cùng đối tượng gốc, mã vẫn giữ nguyên
+    assert ket_qua_moi["chac_chan"] == [ban_ghi_a, ban_ghi_b]
+    assert ket_qua_moi["chac_chan"][1] is ban_ghi_b
+    assert bang_ma[id(ban_ghi_b)] == ma_b
+    # Nhóm cũ không còn B, bản ghi C vẫn yên ở Chưa rõ
+    assert ket_qua_moi["can_xem_lai"] == []
+    assert ket_qua_moi["chua_ro"] == [ban_ghi_c]
+    # Trạng thái trên bản ghi B được cập nhật theo nhóm mới
+    assert ban_ghi_b.trang_thai == "chac_chan"
+    # Kết quả cũ vẫn giữ nguyên do hàm tạo danh sách mới
+    assert ket_qua["can_xem_lai"] == [ban_ghi_b]
+    # Mã lạ hoặc nhóm không hợp lệ không làm thay đổi gì
+    ket_qua_khong_doi, da_chuyen_sai = _chuyen_nhom_trong_ket_qua(
+        ket_qua, "BG-9999", bang_ma, "chac_chan"
+    )
+    assert da_chuyen_sai is False
+    assert ket_qua_khong_doi is ket_qua
+    # Nhóm đích sai cũng bị từ chối an toàn
+    ket_qua_sai_nhom, da_chuyen_sai_nhom = _chuyen_nhom_trong_ket_qua(
+        ket_qua, ma_b, bang_ma, "nhom_la"
+    )
+    assert da_chuyen_sai_nhom is False
+    assert ket_qua_sai_nhom is ket_qua
+
+
+# G8.13: chuyen_nhom cập nhật session_state và gọi st.rerun
+def test_g8_13_chuyen_nhom_cap_nhat_session_state_va_goi_rerun(monkeypatch):
+    """Kiểm tra wrapper ghi kết quả vào session_state trước khi gọi st.rerun."""
+    # Hai bản ghi ở hai nhóm khác nhau
+    ban_ghi_a = _tao_ban_ghi_chac_chan_mau("a.jpg", "001090000001")
+    # Bản ghi B cần chuyển sang Chắc chắn
+    ban_ghi_b = BanGhi(
+        ten_file="b.jpg",
+        so_cccd="001090000002",
+        ho_ten="Trần Văn Bình",
+        ngay_sinh="15/03/1990",
+        nguon="qr",
+        trang_thai="can_xem_lai",
+        ly_do=[tao_ly_do("L12", None, "Dữ liệu nhập tay, cần xác nhận")],
+    )
+    # Kết quả giả lập trong phiên làm việc
+    ket_qua = {
+        "chac_chan": [ban_ghi_a],
+        "can_xem_lai": [ban_ghi_b],
+        "chua_ro": [],
+    }
+    # Cấp mã bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Lưu mã B để gọi hàm chuyển nhóm
+    ma_b = bang_ma[id(ban_ghi_b)]
+    # Đếm số lần st.rerun được gọi
+    cac_lan_rerun = []
+
+    # Hàm rerun giả ghi lại lần gọi thay vì dừng chương trình
+    def rerun_gia():
+        # Ghi nhận đã gọi rerun
+        cac_lan_rerun.append(True)
+
+    # Tạo đối tượng st giả có session_state và rerun
+    st_gia = SimpleNamespace(
+        session_state={
+            KHOA_KET_QUA: ket_qua,
+            KHOA_MA_BAN_GHI: bang_ma,
+            KHOA_PHIEN_BAN_BANG: 0,
+        },
+        rerun=rerun_gia,
+    )
+    # Gắn st giả vào module app.app để wrapper dùng
+    monkeypatch.setattr(app_module, "st", st_gia)
+    # Gọi hàm chuyển nhóm B sang Chắc chắn
+    ket_qua_tra_ve = chuyen_nhom(ma_b, "chac_chan")
+    # Trả về True, gọi rerun đúng một lần
+    assert ket_qua_tra_ve is True
+    assert cac_lan_rerun == [True]
+    # Session_state đã được cập nhật trước khi rerun
+    ket_qua_sau = st_gia.session_state[KHOA_KET_QUA]
+    assert ket_qua_sau["chac_chan"] == [ban_ghi_a, ban_ghi_b]
+    assert ket_qua_sau["can_xem_lai"] == []
+    # Phiên bản bảng được tăng để bảng Chắc chắn làm mới
+    assert st_gia.session_state[KHOA_PHIEN_BAN_BANG] == 1
+    # Mã bản ghi không bị mất sau khi chuyển nhóm
+    assert st_gia.session_state[KHOA_MA_BAN_GHI][id(ban_ghi_b)] == ma_b
+
+
+# G8.13: kết quả sau khi chuyển nhóm làm thẻ thống kê và nhãn tab đổi số lượng
+def test_g8_13_the_va_tab_cap_nhat_so_luong_sau_khi_chuyen_nhom(mo_app, monkeypatch):
+    """Kiểm tra giao diện đọc session_state mới nên thẻ/tab đổi ngay sau rerun."""
+
+    # Pipeline giả trả về 1 bản ghi Cần xem lại và 1 bản ghi Chưa rõ
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi cần xem lại
+        ban_ghi_xem_lai = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L12", None, "Dữ liệu nhập tay, cần xác nhận")],
+        )
+        # Bản ghi chưa rõ
+        ban_ghi_chua_ro = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="chua_ro",
+            ly_do=[tao_ly_do("L02", None, "Không đọc được giấy tờ trong ảnh")],
+        )
+        # Trả về đúng 3 nhóm
+        return {
+            "chac_chan": [],
+            "can_xem_lai": [ban_ghi_xem_lai],
+            "chua_ro": [ban_ghi_chua_ro],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải 2 ảnh giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("xem_lai.jpg", b"noi-dung-xem-lai", "image/jpeg"),
+            ("chua_ro.jpg", b"noi-dung-chua-ro", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Ban đầu thẻ và tab hiển thị 0, 1, 1
+    assert [str(the.value) for the in at.metric] == ["0", "1", "1"]
+    assert [tab.label for tab in at.tabs] == [
+        "Chắc chắn (0)",
+        "Cần xem lại (1)",
+        "Chưa rõ (1)",
+    ]
+    # Lấy kết quả và bảng mã đang lưu trong phiên
+    ket_qua = at.session_state["ket_qua"]
+    bang_ma = at.session_state["ma_ban_ghi"]
+    # Tìm mã bản ghi Chưa rõ để chuyển sang Cần xem lại
+    ban_ghi_chua_ro = ket_qua["chua_ro"][0]
+    ma_chua_ro = bang_ma[id(ban_ghi_chua_ro)]
+    # Gọi hàm thuần giống thao tác chuyển nhóm
+    ket_qua_moi, da_chuyen = _chuyen_nhom_trong_ket_qua(
+        ket_qua, ma_chua_ro, bang_ma, "can_xem_lai"
+    )
+    assert da_chuyen is True
+    # Ghi kết quả mới vào session_state rồi chạy lại giao diện
+    at.session_state["ket_qua"] = ket_qua_moi
+    at.run(timeout=30)
+    assert not at.exception
+    # Thẻ và tab phải cập nhật thành 0, 2, 0
+    assert [str(the.value) for the in at.metric] == ["0", "2", "0"]
+    assert [tab.label for tab in at.tabs] == [
+        "Chắc chắn (0)",
+        "Cần xem lại (2)",
+        "Chưa rõ (0)",
+    ]

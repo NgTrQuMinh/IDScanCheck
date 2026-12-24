@@ -40,6 +40,9 @@ KHOA_PHIEN_BAN_BANG = "phien_ban_bang"
 # Khóa lưu thông báo sau khi lưu để hiển thị lại sau st.rerun
 KHOA_THONG_BAO_LUU = "thong_bao_luu"
 
+# Danh sách 3 nhóm kết quả hợp lệ theo đúng thứ tự hiển thị
+NHOM_HOP_LE = ("chac_chan", "can_xem_lai", "chua_ro")
+
 # Tên cột khóa và tên file trong bảng sửa nhanh
 COT_MA_BAN_GHI = "Mã bản ghi"
 COT_TEN_FILE = "Tên file"
@@ -352,6 +355,94 @@ def _dam_bao_ma_ban_ghi(ket_qua, bang_ma=None):
             tap_ma_da_dung.add(ma_moi)
     # Trả về bảng ánh xạ đầy đủ
     return bang_ma_moi
+
+
+# Chuyển một bản ghi sang nhóm mới trong kết quả thuần (không đụng giao diện)
+def _chuyen_nhom_trong_ket_qua(ket_qua, ma_ban_ghi, bang_ma, nhom_moi):
+    """Trả (kết quả mới, đã chuyển hay chưa); giữ nguyên mã và bản ghi khác."""
+    # Chỉ xử lý khi kết quả là từ điển và nhóm đích hợp lệ
+    if not isinstance(ket_qua, dict) or nhom_moi not in NHOM_HOP_LE:
+        # Không đủ điều kiện thì trả nguyên kết quả cũ
+        return ket_qua, False
+    # Chuẩn hóa mã bản ghi cần chuyển
+    ma_can_chuyen = str(ma_ban_ghi or "").strip()
+    # Bảng ánh xạ mã phải là từ điển và mã phải khác rỗng
+    if not ma_can_chuyen or not isinstance(bang_ma, dict):
+        # Thiếu thông tin tra cứu thì không thay đổi gì
+        return ket_qua, False
+    # Tạo bản sao 3 danh sách nhóm để không làm hỏng kết quả cũ khi chưa chắc chắn
+    ket_qua_moi = {
+        nhom: (
+            list(ket_qua.get(nhom))
+            if isinstance(ket_qua.get(nhom), (list, tuple))
+            else []
+        )
+        for nhom in NHOM_HOP_LE
+    }
+    # Biến lưu bản ghi tìm được và nhóm hiện tại của nó
+    ban_ghi_can_chuyen = None
+    nhom_hien_tai = None
+    # Duyệt đủ 3 nhóm để tìm bản ghi theo đúng mã định danh
+    for nhom in NHOM_HOP_LE:
+        # Duyệt từng bản ghi trong nhóm
+        for ban_ghi in ket_qua_moi[nhom]:
+            # So khớp mã theo danh tính đối tượng, không theo tên file hay vị trí
+            if bang_ma.get(id(ban_ghi)) == ma_can_chuyen:
+                # Ghi nhận bản ghi cần chuyển
+                ban_ghi_can_chuyen = ban_ghi
+                # Ghi nhận nhóm hiện tại của bản ghi
+                nhom_hien_tai = nhom
+                # Dừng tìm trong nhóm này
+                break
+        # Đã tìm thấy thì không cần duyệt nhóm tiếp theo
+        if ban_ghi_can_chuyen is not None:
+            # Thoát vòng lặp nhóm
+            break
+    # Không tìm thấy mã thì trả nguyên kết quả cũ, không gây lỗi
+    if ban_ghi_can_chuyen is None:
+        # Báo chưa chuyển
+        return ket_qua, False
+    # Trạng thái hiện tại trên bản ghi có thể đã đúng nhóm đích chưa
+    trang_thai_cu = getattr(ban_ghi_can_chuyen, "trang_thai", None)
+    # Nếu bản ghi đã ở đúng nhóm và đúng trạng thái thì không cần làm gì
+    if nhom_hien_tai == nhom_moi and trang_thai_cu == nhom_moi:
+        # Báo không có thay đổi
+        return ket_qua, False
+    # Gỡ bản ghi khỏi nhóm hiện tại nếu khác nhóm đích
+    if nhom_hien_tai != nhom_moi:
+        # Xóa đúng đối tượng bản ghi khỏi danh sách nhóm cũ
+        ket_qua_moi[nhom_hien_tai].remove(ban_ghi_can_chuyen)
+        # Thêm bản ghi vào cuối nhóm mới, giữ nguyên đối tượng và mã cũ
+        ket_qua_moi[nhom_moi].append(ban_ghi_can_chuyen)
+    # Cập nhật trạng thái trên chính bản ghi đó để các bước sau đọc đúng nhóm
+    ban_ghi_can_chuyen.trang_thai = nhom_moi
+    # Trả kết quả mới cùng cờ đã chuyển
+    return ket_qua_moi, True
+
+
+# Chuyển bản ghi giữa các nhóm và cập nhật giao diện ngay bằng st.rerun
+def chuyen_nhom(ma_ban_ghi, nhom_moi):
+    """Đổi nhóm bản ghi trong session_state rồi gọi st.rerun để thẻ/tab cập nhật."""
+    # Đọc kết quả hiện tại từ session_state để tránh mất dữ liệu khi rerun
+    ket_qua_hien_tai = st.session_state.get(KHOA_KET_QUA)
+    # Đọc bảng ánh xạ mã bản ghi đã cấp trong phiên
+    bang_ma_hien_tai = st.session_state.get(KHOA_MA_BAN_GHI)
+    # Thực hiện chuyển nhóm trên bản sao dữ liệu thuần
+    ket_qua_moi, da_chuyen = _chuyen_nhom_trong_ket_qua(
+        ket_qua_hien_tai, ma_ban_ghi, bang_ma_hien_tai, nhom_moi
+    )
+    # Không tìm thấy hoặc không đổi được thì dừng, không rerun vô ích
+    if not da_chuyen:
+        # Báo không chuyển được để nơi gọi biết
+        return False
+    # Ghi kết quả mới vào session_state trước khi rerun để không mất trạng thái
+    st.session_state[KHOA_KET_QUA] = ket_qua_moi
+    # Tăng phiên bản bảng để bảng sửa Chắc chắn làm mới đúng danh sách
+    _tang_phien_ban_bang()
+    # Yêu cầu Streamlit dựng lại giao diện để thẻ và tên tab cập nhật số lượng
+    st.rerun()
+    # Trả True cho trường hợp hàm rerun được thay bằng hàm giả khi kiểm thử
+    return True
 
 
 # Đổi giá trị trường thành chuỗi để đưa vào bảng sửa
