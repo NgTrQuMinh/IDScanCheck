@@ -23,5 +23,6 @@ borderColor = "#DCE6F2"
 
 # Nhóm cấu hình máy chủ Streamlit
 [server]
-# Giới hạn dung lượng mỗi file tải lên tối đa 5 MB (chuẩn bị cho G8.05)
-maxUploadSize = 5
+# Trần kỹ thuật của Streamlit đặt 20 MB để file quá 5 MB vẫn tới được ứng dụng
+# và nhận cảnh báo tiếng Việt; mức tối đa thực tế 5 MB/ảnh do config.py và app kiểm tra
+maxUploadSize = 20
