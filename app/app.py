@@ -1,4 +1,4 @@
-# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.05)
+# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.10)
 # Import thư viện chuẩn để dọn thư mục tạm và xử lý đường dẫn
 import atexit
 import shutil
@@ -8,11 +8,12 @@ from pathlib import Path
 # Import thư viện Streamlit để dựng giao diện
 import streamlit as st
 
-# Đọc giới hạn loại file, dung lượng và tên 3 nhóm từ cấu hình chung của dự án
+# Đọc giới hạn loại file, dung lượng, tên 3 nhóm và màu nhóm từ cấu hình chung
 from config import (
     DINH_DANG_ANH_CHO_PHEP,
     DUNG_LUONG_TOI_DA_BYTE,
     DUNG_LUONG_TOI_DA_MB,
+    MAU_NHOM,
     TEN_NHOM,
 )
 
@@ -254,6 +255,49 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
         f"Đã xử lý xong {tong_so} ảnh: Chắc chắn {len(ds_chac_chan)}, "
         f"Cần xem lại {len(ds_can_xem_lai)}, Chưa rõ {len(ds_chua_ro)}."
     )
+    # --- G8.08: Thẻ thống kê 3 nhóm ở đầu trang kết quả ---
+    # Màu chữ và số của từng thẻ lấy trực tiếp từ MAU_NHOM trong config.py
+    css_the_thong_ke = f"""
+    <style>
+    /* Thẻ Chắc chắn: màu xanh lá */
+    div.st-key-the_chac_chan [data-testid="stMetricValue"],
+    div.st-key-the_chac_chan [data-testid="stMetricLabel"] {{
+        color: {MAU_NHOM["chac_chan"]};
+    }}
+    /* Thẻ Cần xem lại: màu vàng cam */
+    div.st-key-the_can_xem_lai [data-testid="stMetricValue"],
+    div.st-key-the_can_xem_lai [data-testid="stMetricLabel"] {{
+        color: {MAU_NHOM["can_xem_lai"]};
+    }}
+    /* Thẻ Chưa rõ: màu đỏ */
+    div.st-key-the_chua_ro [data-testid="stMetricValue"],
+    div.st-key-the_chua_ro [data-testid="stMetricLabel"] {{
+        color: {MAU_NHOM["chua_ro"]};
+    }}
+    </style>
+    """
+    # Chèn đoạn CSS nhỏ để tô màu đúng 3 thẻ theo từng nhóm
+    st.markdown(css_the_thong_ke, unsafe_allow_html=True)
+    # Chia trang kết quả thành 3 cột bằng nhau cho 3 thẻ thống kê
+    cot_the_chac_chan, cot_the_can_xem_lai, cot_the_chua_ro = st.columns(3)
+    # Thẻ thống kê nhóm Chắc chắn (màu xanh lá)
+    with cot_the_chac_chan:
+        # Bọc trong container có khóa riêng để CSS chỉ tô đúng thẻ này
+        with st.container(key="the_chac_chan"):
+            # Hiển thị nhãn nhóm và số lượng bản ghi trong nhóm
+            st.metric(TEN_NHOM["chac_chan"], len(ds_chac_chan))
+    # Thẻ thống kê nhóm Cần xem lại (màu vàng cam)
+    with cot_the_can_xem_lai:
+        # Bọc trong container có khóa riêng để CSS chỉ tô đúng thẻ này
+        with st.container(key="the_can_xem_lai"):
+            # Hiển thị nhãn nhóm và số lượng bản ghi trong nhóm
+            st.metric(TEN_NHOM["can_xem_lai"], len(ds_can_xem_lai))
+    # Thẻ thống kê nhóm Chưa rõ (màu đỏ)
+    with cot_the_chua_ro:
+        # Bọc trong container có khóa riêng để CSS chỉ tô đúng thẻ này
+        with st.container(key="the_chua_ro"):
+            # Hiển thị nhãn nhóm và số lượng bản ghi trong nhóm
+            st.metric(TEN_NHOM["chua_ro"], len(ds_chua_ro))
     # Hiển thị hướng dẫn thân thiện cho các bản ghi cần xem lại / chưa rõ
     for trang_thai, ds_ban_ghi in (("can_xem_lai", ds_can_xem_lai), ("chua_ro", ds_chua_ro)):
         # Duyệt từng bản ghi cần người dùng chú ý

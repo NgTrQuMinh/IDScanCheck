@@ -21,6 +21,7 @@ from streamlit.testing.v1 import AppTest
 
 from core import pipeline
 from core.models import BanGhi, tao_ly_do
+from config import MAU_NHOM
 
 # Đường dẫn tới file giao diện cần kiểm thử
 DUONG_DAN_APP = str(Path(__file__).resolve().parents[1] / "app" / "app.py")
@@ -960,3 +961,87 @@ def test_g8_07_ma_la_va_ban_ghi_khong_co_ly_do(mo_app, monkeypatch):
     assert "L99" not in canh_bao_ma_la
     # Bản ghi chưa rõ không có lý do vẫn có câu mặc định thân thiện
     assert _tim_canh_bao(at, "Cần kiểm tra lại kết quả này.")
+
+
+# G8.08: 3 thẻ thống kê đúng nhãn, đúng số lượng và đúng màu theo từng nhóm
+def test_g8_08_the_thong_ke_3_nhom_dung_nhan_so_luong_va_mau(mo_app, monkeypatch):
+    """Kiểm tra 3 thẻ Chắc chắn/Cần xem lại/Chưa rõ có màu xanh, vàng, đỏ."""
+    # Pipeline giả trả về 3 nhóm với số lượng khác nhau để dễ đối chiếu
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm theo đúng thứ tự
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Tạo bản ghi giả cho nhóm Chắc chắn (1 bản ghi)
+        ban_ghi_chac_chan = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name, trang_thai="chac_chan"
+        )
+        # Tạo 2 bản ghi giả cho nhóm Cần xem lại
+        ban_ghi_xem_lai_1 = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+        )
+        # Bản ghi Cần xem lại thứ hai có lý do khác
+        ban_ghi_xem_lai_2 = BanGhi(
+            ten_file=Path(ds_duong_dan[2]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L07", "ngay_sinh", "Ngày sinh sai")],
+        )
+        # Tạo 1 bản ghi giả cho nhóm Chưa rõ
+        ban_ghi_chua_ro = BanGhi(
+            ten_file=Path(ds_duong_dan[3]).name,
+            trang_thai="chua_ro",
+            ly_do=[tao_ly_do("L02", None, "Không đọc được giấy tờ")],
+        )
+        # Trả về đúng cấu trúc 3 nhóm
+        return {
+            "chac_chan": [ban_ghi_chac_chan],
+            "can_xem_lai": [ban_ghi_xem_lai_1, ban_ghi_xem_lai_2],
+            "chua_ro": [ban_ghi_chua_ro],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 4 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+            ("ba.jpg", b"noi-dung-ba", "image/jpeg"),
+            ("bon.jpg", b"noi-dung-bon", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất và chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Phải có đúng 3 thẻ thống kê theo thứ tự Chắc chắn, Cần xem lại, Chưa rõ
+    assert len(at.metric) == 3
+    # Kiểm tra nhãn và số lượng hiển thị trên từng thẻ
+    assert [the.label for the in at.metric] == ["Chắc chắn", "Cần xem lại", "Chưa rõ"]
+    assert [str(the.value) for the in at.metric] == ["1", "2", "1"]
+    # Gộp toàn bộ CSS đã chèn để kiểm tra đúng 3 màu lấy từ MAU_NHOM
+    css = "\n".join(str(khoi.value) for khoi in at.markdown)
+    # Màu xanh lá cho thẻ Chắc chắn
+    assert MAU_NHOM["chac_chan"] in css
+    # Màu vàng cam cho thẻ Cần xem lại
+    assert MAU_NHOM["can_xem_lai"] in css
+    # Màu đỏ cho thẻ Chưa rõ
+    assert MAU_NHOM["chua_ro"] in css
+    # CSS phải gắn đúng khóa container của từng thẻ
+    assert "st-key-the_chac_chan" in css
+    assert "st-key-the_can_xem_lai" in css
+    assert "st-key-the_chua_ro" in css
+
+
+# G8.08: chưa xử lý ảnh thì không dựng thẻ thống kê
+def test_g8_08_chua_co_ket_qua_khong_hien_the_thong_ke(mo_app):
+    """Kiểm tra khi chưa bấm trích xuất thì giao diện không có thẻ thống kê."""
+    # Mở ứng dụng ở trạng thái ban đầu
+    at = mo_app()
+    assert not at.exception
+    # Không có thẻ thống kê nào khi chưa có kết quả
+    assert len(at.metric) == 0
