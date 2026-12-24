@@ -527,6 +527,100 @@ def test_g8_06_bam_nut_cap_nhat_tien_do_luu_ket_qua_va_rerun_khong_chay_lai(
     assert at.session_state["ket_qua"] is None
 
 
+# G8.06: điều chỉnh 3 - dòng tiến độ đổi từ "Đang xử lý ảnh k/N" sang "Đã xử lý N/N ảnh"
+def test_g8_06_dong_tien_do_chuyen_tu_dang_xu_ly_sang_da_xu_ly(
+    mo_app, monkeypatch
+):
+    """Kiểm tra riêng dòng tiến độ khi đang chạy và sau khi xử lý xong."""
+    # Ghi lại mọi lần cập nhật tiến độ dưới dạng (giá trị, dòng chữ)
+    cac_cap_nhat = []
+    # Lưu hàm gốc để gọi lại sau khi ghi nhận
+    ham_progress_goc = ProgressMixin.progress
+
+    # Hàm bọc ghi lại giá trị và dòng chữ rồi gọi lại hàm gốc của Streamlit
+    def ghi_lai_progress(self, *args, **kwargs):
+        # Lấy giá trị tiến độ từ tham số vị trí hoặc từ khóa
+        gia_tri = args[0] if args else kwargs.get("value")
+        # Lấy dòng chữ từ tham số từ khóa hoặc tham số vị trí thứ hai
+        noi_dung = kwargs.get("text")
+        if noi_dung is None and len(args) > 1:
+            noi_dung = args[1]
+        # Lưu lại một bản ghi để kiểm tra thứ tự cập nhật
+        cac_cap_nhat.append((gia_tri, noi_dung))
+        # Gọi hàm gốc để giao diện vẫn cập nhật bình thường
+        return ham_progress_goc(self, *args, **kwargs)
+
+    # Thay tạm phương thức progress bằng hàm ghi lại
+    monkeypatch.setattr(ProgressMixin, "progress", ghi_lai_progress)
+
+    # Pipeline giả: báo callback tiến độ cho từng ảnh rồi trả kết quả hợp lệ
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Chuyển danh sách đường dẫn về list để đếm tổng số ảnh
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Khởi tạo kết quả 3 nhóm rỗng
+        ket_qua = {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+        # Tạo một bản ghi giả cho mỗi ảnh theo thứ tự đầu vào
+        for vi_tri, duong_dan in enumerate(ds_duong_dan, start=1):
+            # Bản ghi giả luôn thuộc nhóm chắc chắn
+            ban_ghi = BanGhi(
+                ten_file=Path(duong_dan).name,
+                trang_thai="chac_chan",
+            )
+            # Thêm bản ghi vào nhóm chắc chắn
+            ket_qua["chac_chan"].append(ban_ghi)
+            # Gọi callback tiến độ giống pipeline thật sau mỗi ảnh
+            if callback_tien_do is not None:
+                callback_tien_do(vi_tri, len(ds_duong_dan), ban_ghi)
+        # Trả về kết quả 3 nhóm
+        return ket_qua
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên ba ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+            ("ba.jpg", b"noi-dung-ba", "image/jpeg"),
+        ]
+    )
+    # Chạy lại để lưu tạm ba ảnh
+    at.run(timeout=30)
+    assert not at.exception
+    # Xóa lịch sử cập nhật của lần dựng giao diện trước khi bấm nút
+    cac_cap_nhat.clear()
+
+    # Bấm nút bắt đầu trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+
+    # Lấy các dòng chữ tiến độ theo đúng thứ tự đã cập nhật
+    cac_dong = [noi_dung for _, noi_dung in cac_cap_nhat if noi_dung]
+    # Trong lúc chạy phải là "Đang xử lý ảnh k/N" theo đúng thứ tự từng ảnh
+    assert "Đang xử lý ảnh 1/3" in cac_dong
+    assert "Đang xử lý ảnh 2/3" in cac_dong
+    assert "Đang xử lý ảnh 3/3" in cac_dong
+    # Khi xong phải đổi thành "Đã xử lý N/N ảnh"
+    assert "Đã xử lý 3/3 ảnh" in cac_dong
+    assert (
+        cac_dong.index("Đang xử lý ảnh 1/3")
+        < cac_dong.index("Đang xử lý ảnh 2/3")
+        < cac_dong.index("Đang xử lý ảnh 3/3")
+        < cac_dong.index("Đã xử lý 3/3 ảnh")
+    )
+    # Lần cập nhật cuối cùng dùng giá trị 1.0 và dòng "Đã xử lý 3/3 ảnh"
+    assert cac_cap_nhat[-1] == (1.0, "Đã xử lý 3/3 ảnh")
+    # Thanh tiến độ cuối cùng đạt 100% và không còn dòng "Đang xử lý"
+    thanh = at.get("progress")[0].proto
+    assert thanh.value == 100
+    assert thanh.text == "Đã xử lý 3/3 ảnh"
+
+
 # G8.06: chỉ ảnh hợp lệ đã qua G8.05 mới được đưa vào pipeline
 def test_g8_06_chi_dua_anh_hop_le_vao_pipeline(mo_app, monkeypatch):
     """Kiểm tra file sai loại/quá lớn không được đưa cho process_nhieu."""
