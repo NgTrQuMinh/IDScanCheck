@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Kiểm thử G8.04–G8.07 cho app/app.py (pytest + AppTest, offline).
+"""Kiểm thử G8.04–G8.10 cho app/app.py (pytest + AppTest, offline).
 
 Chỉ dùng dữ liệu giả trong bộ nhớ; không gọi mạng, không dùng ảnh thật.
-Pipeline được thay bằng hàm giả để kiểm tra nút trích xuất, tiến độ và
-cách hiển thị thông báo thân thiện.
+Pipeline được thay bằng hàm giả để kiểm tra nút trích xuất, tiến độ,
+thông báo thân thiện, 3 thẻ thống kê, 3 tab và bảng sửa nhanh.
+Các hàm thuần xử lý bảng được kiểm thử trực tiếp, không cần sửa ô trên UI.
 Các file tạm do ứng dụng tạo ra được dọn sạch sau mỗi test.
 
 Cách chạy thử (tại thư mục gốc dự án):
@@ -12,15 +13,26 @@ Cách chạy thử (tại thư mục gốc dự án):
 Kết quả mong đợi: toàn bộ test pass.
 """
 
+import json
 import shutil
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from streamlit.elements.progress import ProgressMixin
 from streamlit.testing.v1 import AppTest
 
+from app.app import (
+    COT_DU_LIEU_BANG,
+    COT_MA_BAN_GHI,
+    COT_TEN_FILE,
+    _ap_dung_sua_bang_chac_chan,
+    _dam_bao_ma_ban_ghi,
+    _tao_bang_chac_chan,
+)
 from core import pipeline
 from core.models import BanGhi, tao_ly_do
+from config import MAU_NHOM
 
 # Đường dẫn tới file giao diện cần kiểm thử
 DUONG_DAN_APP = str(Path(__file__).resolve().parents[1] / "app" / "app.py")
@@ -960,3 +972,506 @@ def test_g8_07_ma_la_va_ban_ghi_khong_co_ly_do(mo_app, monkeypatch):
     assert "L99" not in canh_bao_ma_la
     # Bản ghi chưa rõ không có lý do vẫn có câu mặc định thân thiện
     assert _tim_canh_bao(at, "Cần kiểm tra lại kết quả này.")
+
+
+# G8.08: 3 thẻ thống kê đúng nhãn, đúng số lượng và đúng màu theo từng nhóm
+def test_g8_08_the_thong_ke_3_nhom_dung_nhan_so_luong_va_mau(mo_app, monkeypatch):
+    """Kiểm tra 3 thẻ Chắc chắn/Cần xem lại/Chưa rõ có màu xanh, vàng, đỏ."""
+    # Pipeline giả trả về 3 nhóm với số lượng khác nhau để dễ đối chiếu
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm theo đúng thứ tự
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Tạo bản ghi giả cho nhóm Chắc chắn (1 bản ghi)
+        ban_ghi_chac_chan = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name, trang_thai="chac_chan"
+        )
+        # Tạo 2 bản ghi giả cho nhóm Cần xem lại
+        ban_ghi_xem_lai_1 = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+        )
+        # Bản ghi Cần xem lại thứ hai có lý do khác
+        ban_ghi_xem_lai_2 = BanGhi(
+            ten_file=Path(ds_duong_dan[2]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L07", "ngay_sinh", "Ngày sinh sai")],
+        )
+        # Tạo 1 bản ghi giả cho nhóm Chưa rõ
+        ban_ghi_chua_ro = BanGhi(
+            ten_file=Path(ds_duong_dan[3]).name,
+            trang_thai="chua_ro",
+            ly_do=[tao_ly_do("L02", None, "Không đọc được giấy tờ")],
+        )
+        # Trả về đúng cấu trúc 3 nhóm
+        return {
+            "chac_chan": [ban_ghi_chac_chan],
+            "can_xem_lai": [ban_ghi_xem_lai_1, ban_ghi_xem_lai_2],
+            "chua_ro": [ban_ghi_chua_ro],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 4 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+            ("ba.jpg", b"noi-dung-ba", "image/jpeg"),
+            ("bon.jpg", b"noi-dung-bon", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất và chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Phải có đúng 3 thẻ thống kê theo thứ tự Chắc chắn, Cần xem lại, Chưa rõ
+    assert len(at.metric) == 3
+    # Kiểm tra nhãn và số lượng hiển thị trên từng thẻ
+    assert [the.label for the in at.metric] == ["Chắc chắn", "Cần xem lại", "Chưa rõ"]
+    assert [str(the.value) for the in at.metric] == ["1", "2", "1"]
+    # Gộp toàn bộ CSS đã chèn để kiểm tra đúng 3 màu lấy từ MAU_NHOM
+    css = "\n".join(str(khoi.value) for khoi in at.markdown)
+    # Màu xanh lá cho thẻ Chắc chắn
+    assert MAU_NHOM["chac_chan"] in css
+    # Màu vàng cam cho thẻ Cần xem lại
+    assert MAU_NHOM["can_xem_lai"] in css
+    # Màu đỏ cho thẻ Chưa rõ
+    assert MAU_NHOM["chua_ro"] in css
+    # CSS phải gắn đúng khóa container của từng thẻ
+    assert "st-key-the_chac_chan" in css
+    assert "st-key-the_can_xem_lai" in css
+    assert "st-key-the_chua_ro" in css
+
+
+# G8.08: chưa xử lý ảnh thì không dựng thẻ thống kê
+def test_g8_08_chua_co_ket_qua_khong_hien_the_thong_ke(mo_app):
+    """Kiểm tra khi chưa bấm trích xuất thì giao diện không có thẻ thống kê."""
+    # Mở ứng dụng ở trạng thái ban đầu
+    at = mo_app()
+    assert not at.exception
+    # Không có thẻ thống kê nào khi chưa có kết quả
+    assert len(at.metric) == 0
+
+
+# G8.09: tạo đúng 3 tab kèm số lượng và đặt cảnh báo vào đúng tab
+def test_g8_09_ba_tab_kem_so_luong_va_canh_bao_dung_tab(mo_app, monkeypatch):
+    """Kiểm tra tên 3 tab lấy từ kết quả và cảnh báo nằm trong tab tương ứng."""
+    # Pipeline giả trả về 3 nhóm với số lượng 1, 2, 1
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm theo đúng thứ tự
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi Chắc chắn không có lý do
+        ban_ghi_chac_chan = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name, trang_thai="chac_chan"
+        )
+        # Hai bản ghi Cần xem lại với lý do dữ liệu
+        ban_ghi_xem_lai_1 = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+        )
+        # Bản ghi Cần xem lại thứ hai thiếu họ tên
+        ban_ghi_xem_lai_2 = BanGhi(
+            ten_file=Path(ds_duong_dan[2]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L01", "ho_ten", "Thiếu ho_ten")],
+        )
+        # Một bản ghi Chưa rõ do ảnh mờ
+        ban_ghi_chua_ro = BanGhi(
+            ten_file=Path(ds_duong_dan[3]).name,
+            trang_thai="chua_ro",
+            canh_bao_anh=["mo"],
+            ly_do=[tao_ly_do("L04", None, "Ảnh mờ")],
+        )
+        # Trả về đúng 3 khóa nhóm
+        return {
+            "chac_chan": [ban_ghi_chac_chan],
+            "can_xem_lai": [ban_ghi_xem_lai_1, ban_ghi_xem_lai_2],
+            "chua_ro": [ban_ghi_chua_ro],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 4 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+            ("ba.jpg", b"noi-dung-ba", "image/jpeg"),
+            ("bon.jpg", b"noi-dung-bon", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Phải có đúng 3 tab với nhãn kèm số lượng lấy từ session_state
+    assert len(at.tabs) == 3
+    assert [tab.label for tab in at.tabs] == [
+        "Chắc chắn (1)",
+        "Cần xem lại (2)",
+        "Chưa rõ (1)",
+    ]
+    # Tab Chắc chắn không có cảnh báo nào
+    assert len(at.tabs[0].warning) == 0
+    # Tab Cần xem lại có đúng 2 cảnh báo ứng với 2 bản ghi
+    assert len(at.tabs[1].warning) == 2
+    # Cảnh báo lỗi số CCCD dùng câu kiểm tra và sửa tay
+    noi_dung_canh_bao = [str(cb.value) for cb in at.tabs[1].warning]
+    assert any("kiểm tra và sửa tay số CCCD" in noi_dung for noi_dung in noi_dung_canh_bao)
+    # Cảnh báo thiếu họ tên dùng câu hướng dẫn nhập tay
+    assert any("Thiếu họ tên" in noi_dung for noi_dung in noi_dung_canh_bao)
+    # Tab Chưa rõ có đúng 1 cảnh báo ảnh mờ dùng câu chụp lại
+    assert len(at.tabs[2].warning) == 1
+    assert "chụp lại" in str(at.tabs[2].warning[0].value)
+
+
+# G8.09: nhóm rỗng vẫn có tab kèm số 0 và thông báo không có bản ghi
+def test_g8_09_nhom_rong_van_co_tab_va_thong_bao(mo_app, monkeypatch):
+    """Kiểm tra kết quả rỗng vẫn hiển thị 3 tab ứng với số lượng 0."""
+    # Pipeline giả trả về cả 3 nhóm đều rỗng
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Trả về 3 nhóm rỗng đúng cấu trúc
+        return {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 1 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [("rong.jpg", b"noi-dung-rong", "image/jpeg")]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Vẫn có 3 tab với số lượng 0
+    assert [tab.label for tab in at.tabs] == [
+        "Chắc chắn (0)",
+        "Cần xem lại (0)",
+        "Chưa rõ (0)",
+    ]
+    # Cả 3 tab đều có thông báo nhóm rỗng
+    for tab in at.tabs:
+        assert any(
+            "Chưa có bản ghi nào" in str(khoi.value) for khoi in tab.info
+        )
+
+
+# Tạo một bản ghi Chắc chắn hợp lệ bằng dữ liệu giả để kiểm thử G8.10
+def _tao_ban_ghi_chac_chan_mau(
+    ten_file="anh_mot.jpg",
+    so_cccd="001090000001",
+    ho_ten="Nguyễn Văn An",
+):
+    """Trả về BanGhi giả hợp lệ, nguồn QR, không có lý do nghi ngờ."""
+    # Mọi trường bắt buộc đều hợp lệ theo bộ kiểm tra G7
+    return BanGhi(
+        ten_file=ten_file,
+        so_cccd=so_cccd,
+        ho_ten=ho_ten,
+        ngay_sinh="15/03/1990",
+        gioi_tinh="Nam",
+        que_quan="Hà Nội",
+        noi_thuong_tru="Số 1 đường Mẫu, Hà Nội",
+        ngay_cap="01/01/2021",
+        ngay_het_han="01/01/2031",
+        nguon="qr",
+        trang_thai="chac_chan",
+        ly_do=[],
+    )
+
+
+# G8.10: sửa số CCCD thành 11 chữ số thì bản ghi rời tab Chắc chắn
+def test_g8_10_sua_so_cccd_11_chu_so_roi_tab_chac_chan():
+    """Kiểm tra bản ghi sửa CCCD sai bị kiểm tra lại và chuyển khỏi Chắc chắn."""
+    # Bản ghi mục tiêu và bản ghi đối chứng không bị sửa
+    ban_ghi_sua = _tao_ban_ghi_chac_chan_mau("anh_mot.jpg", "001090000001")
+    # Bản ghi thứ hai hợp lệ, sẽ giữ nguyên trong nhóm Chắc chắn
+    ban_ghi_giu = _tao_ban_ghi_chac_chan_mau(
+        "anh_hai.jpg", "001090000002", "Trần Văn Bình"
+    )
+    # Kết quả ban đầu chỉ có 2 bản ghi ở nhóm Chắc chắn
+    ket_qua = {
+        "chac_chan": [ban_ghi_sua, ban_ghi_giu],
+        "can_xem_lai": [],
+        "chua_ro": [],
+    }
+    # Cấp mã định danh duy nhất cho 2 bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Hai bản ghi phải có mã khác nhau
+    assert bang_ma[id(ban_ghi_sua)] != bang_ma[id(ban_ghi_giu)]
+    # Tạo bảng hiển thị từ nhóm Chắc chắn
+    bang = _tao_bang_chac_chan(ket_qua["chac_chan"], bang_ma)
+    # Kiểm tra đủ cột tiếng Việt có dấu theo đúng thứ tự
+    assert list(bang.columns) == [
+        COT_MA_BAN_GHI,
+        COT_TEN_FILE,
+        *COT_DU_LIEU_BANG.values(),
+    ]
+    # Tìm đúng dòng của bản ghi mục tiêu theo mã định danh
+    dieu_kien = bang[COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_sua)]
+    # Sửa số CCCD xuống còn 11 chữ số (sai định dạng)
+    bang.loc[dieu_kien, "Số CCCD"] = "00109000001"
+    # Áp dụng bảng đã sửa và chạy lại kiểm tra, phân loại theo G7
+    ket_qua_moi, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang, bang_ma
+    )
+    # Chỉ đúng 1 dòng thay đổi
+    assert so_dong_da_sua == 1
+    # Bản ghi sai CCCD phải rời khỏi tab Chắc chắn
+    assert ban_ghi_sua not in ket_qua_moi["chac_chan"]
+    # Và chuyển sang nhóm Cần xem lại do lỗi dữ liệu
+    assert ban_ghi_sua in ket_qua_moi["can_xem_lai"]
+    # Giá trị mới được lưu đúng trên bản ghi
+    assert ban_ghi_sua.so_cccd == "00109000001"
+    # Đánh dấu dữ liệu nhập tay và chưa được xác nhận
+    assert ban_ghi_sua.nhap_tay is True
+    assert ban_ghi_sua.da_xac_nhan is False
+    # Có lý do L06 (sai CCCD) và L12 (dữ liệu nhập tay chưa xác nhận)
+    ma_ly_do = {ly_do["ma"] for ly_do in ban_ghi_sua.ly_do}
+    assert "L06" in ma_ly_do
+    assert "L12" in ma_ly_do
+    # Bản ghi còn lại vẫn nguyên trong nhóm Chắc chắn
+    assert ban_ghi_giu in ket_qua_moi["chac_chan"]
+    assert ban_ghi_giu not in ket_qua_moi["can_xem_lai"]
+    # Dữ liệu và trạng thái của bản ghi còn lại không bị thay đổi
+    assert ban_ghi_giu.ho_ten == "Trần Văn Bình"
+    assert ban_ghi_giu.so_cccd == "001090000002"
+    assert ban_ghi_giu.nhap_tay is False
+    assert ban_ghi_giu.ly_do == []
+    # Bảng mới của tab Chắc chắn chỉ còn bản ghi đối chứng, giữ đúng mã cũ
+    bang_moi = _tao_bang_chac_chan(ket_qua_moi["chac_chan"], bang_ma)
+    assert list(bang_moi[COT_MA_BAN_GHI]) == [bang_ma[id(ban_ghi_giu)]]
+
+
+# G8.10: sửa họ tên hợp lệ thì chuyển sang Cần xem lại với lý do L12
+def test_g8_10_sua_ho_ten_hop_le_chuyen_can_xem_lai_voi_L12():
+    """Kiểm tra dữ liệu sửa tay hợp lệ vẫn chờ xác nhận nên sang Cần xem lại."""
+    # Bản ghi mục tiêu cần sửa họ tên
+    ban_ghi_sua = _tao_ban_ghi_chac_chan_mau("anh_mot.jpg", "001090000001")
+    # Bản ghi đối chứng giữ nguyên
+    ban_ghi_giu = _tao_ban_ghi_chac_chan_mau(
+        "anh_hai.jpg", "001090000002", "Trần Văn Bình"
+    )
+    # Kết quả ban đầu có 2 bản ghi Chắc chắn
+    ket_qua = {
+        "chac_chan": [ban_ghi_sua, ban_ghi_giu],
+        "can_xem_lai": [],
+        "chua_ro": [],
+    }
+    # Cấp mã định danh cho 2 bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Tạo bảng sửa từ nhóm Chắc chắn
+    bang = _tao_bang_chac_chan(ket_qua["chac_chan"], bang_ma)
+    # Tìm dòng của bản ghi mục tiêu theo mã định danh
+    dieu_kien = bang[COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_sua)]
+    # Sửa họ tên thành một họ tên tiếng Việt hợp lệ khác
+    bang.loc[dieu_kien, "Họ và tên"] = "Nguyễn Văn Bình"
+    # Lưu bảng và chạy lại kiểm tra, phân loại
+    ket_qua_moi, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang, bang_ma
+    )
+    # Đúng 1 dòng thay đổi
+    assert so_dong_da_sua == 1
+    # Họ tên mới được cập nhật vào bản ghi
+    assert ban_ghi_sua.ho_ten == "Nguyễn Văn Bình"
+    # Dữ liệu nhập tay chưa xác nhận nên bản ghi rời Chắc chắn
+    assert ban_ghi_sua not in ket_qua_moi["chac_chan"]
+    # Và nằm trong nhóm Cần xem lại
+    assert ban_ghi_sua in ket_qua_moi["can_xem_lai"]
+    # Có lý do L12, không có L11 hay L06
+    ma_ly_do = {ly_do["ma"] for ly_do in ban_ghi_sua.ly_do}
+    assert "L12" in ma_ly_do
+    assert "L11" not in ma_ly_do
+    assert "L06" not in ma_ly_do
+    # Đánh dấu nhập tay và chưa xác nhận đúng quy tắc
+    assert ban_ghi_sua.nhap_tay is True
+    assert ban_ghi_sua.da_xac_nhan is False
+    # Bản ghi không sửa vẫn nằm yên ở nhóm Chắc chắn
+    assert ban_ghi_giu in ket_qua_moi["chac_chan"]
+    assert ban_ghi_giu.nhap_tay is False
+    assert ban_ghi_giu.ly_do == []
+
+
+# G8.10: bảng bị đảo thứ tự dòng vẫn ghép đúng bản ghi theo mã định danh
+def test_g8_10_bang_dao_thu_tu_dong_van_ghi_dung_ban_ghi():
+    """Kiểm tra việc ghép dòng dựa trên mã định danh, không dựa thứ tự dòng."""
+    # Hai bản ghi Chắc chắn hợp lệ khác nhau
+    ban_ghi_mot = _tao_ban_ghi_chac_chan_mau("anh_mot.jpg", "001090000001")
+    # Bản ghi thứ hai có họ tên và số CCCD khác
+    ban_ghi_hai = _tao_ban_ghi_chac_chan_mau(
+        "anh_hai.jpg", "001090000002", "Trần Văn Bình"
+    )
+    # Kết quả ban đầu có 2 bản ghi Chắc chắn
+    ket_qua = {
+        "chac_chan": [ban_ghi_mot, ban_ghi_hai],
+        "can_xem_lai": [],
+        "chua_ro": [],
+    }
+    # Cấp mã định danh duy nhất cho từng bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Tạo bảng hiển thị ban đầu
+    bang = _tao_bang_chac_chan(ket_qua["chac_chan"], bang_ma)
+    # Đảo ngược thứ tự dòng để mô phỏng người dùng sắp xếp lại bảng
+    bang_dao = bang.iloc[::-1].reset_index(drop=True)
+    # Dòng của bản ghi thứ hai giờ nằm trước, dòng bản ghi thứ nhất nằm sau
+    assert bang_dao.iloc[0][COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_hai)]
+    assert bang_dao.iloc[1][COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_mot)]
+    # Sửa họ tên của bản ghi thứ nhất (đang ở dòng thứ hai sau khi đảo)
+    dieu_kien_mot = bang_dao[COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_mot)]
+    bang_dao.loc[dieu_kien_mot, "Họ và tên"] = "Nguyễn Văn Anh"
+    # Sửa số CCCD của bản ghi thứ hai thành 11 chữ số (đang ở dòng đầu)
+    dieu_kien_hai = bang_dao[COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_hai)]
+    bang_dao.loc[dieu_kien_hai, "Số CCCD"] = "00109000002"
+    # Lưu bảng đã đảo thứ tự và chạy lại kiểm tra, phân loại
+    ket_qua_moi, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang_dao, bang_ma
+    )
+    # Cả 2 bản ghi đều được ghi nhận là có thay đổi
+    assert so_dong_da_sua == 2
+    # Bản ghi thứ nhất nhận đúng họ tên mới, không bị ghi nhầm số CCCD
+    assert ban_ghi_mot.ho_ten == "Nguyễn Văn Anh"
+    assert ban_ghi_mot.so_cccd == "001090000001"
+    # Bản ghi thứ hai nhận đúng số CCCD mới, không bị ghi nhầm họ tên
+    assert ban_ghi_hai.so_cccd == "00109000002"
+    assert ban_ghi_hai.ho_ten == "Trần Văn Bình"
+    # Bản ghi thứ nhất chỉ có lý do L12, không có L06
+    ma_ly_do_mot = {ly_do["ma"] for ly_do in ban_ghi_mot.ly_do}
+    assert "L12" in ma_ly_do_mot
+    assert "L06" not in ma_ly_do_mot
+    # Bản ghi thứ hai có cả L06 và L12
+    ma_ly_do_hai = {ly_do["ma"] for ly_do in ban_ghi_hai.ly_do}
+    assert "L06" in ma_ly_do_hai
+    assert "L12" in ma_ly_do_hai
+    # Cả 2 đều rời nhóm Chắc chắn vì dữ liệu nhập tay chưa xác nhận
+    assert ket_qua_moi["chac_chan"] == []
+    assert len(ket_qua_moi["can_xem_lai"]) == 2
+    # Mã định danh của từng bản ghi không đổi sau khi đổi nhóm
+    assert bang_ma[id(ban_ghi_mot)] == "BG-0001"
+    assert bang_ma[id(ban_ghi_hai)] == "BG-0002"
+
+
+# G8.10: không sửa ô nào thì không thay đổi; xóa trắng trường thành None
+def test_g8_10_khong_sua_gi_va_o_trong_thanh_none():
+    """Kiểm tra bảng không đổi không chạy lại, còn ô trống lưu thành None."""
+    # Bản ghi Chắc chắn mẫu
+    ban_ghi = _tao_ban_ghi_chac_chan_mau("anh_mot.jpg", "001090000001")
+    # Kết quả ban đầu chỉ có 1 bản ghi Chắc chắn
+    ket_qua = {"chac_chan": [ban_ghi], "can_xem_lai": [], "chua_ro": []}
+    # Cấp mã định danh cho bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Tạo bảng sửa từ bản ghi
+    bang = _tao_bang_chac_chan(ket_qua["chac_chan"], bang_ma)
+    # Lưu khi chưa sửa gì
+    ket_qua_khong_doi, so_dong_khong_doi = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang, bang_ma
+    )
+    # Không có dòng nào thay đổi và kết quả giữ nguyên
+    assert so_dong_khong_doi == 0
+    assert ket_qua_khong_doi is ket_qua
+    assert ban_ghi.nhap_tay is False
+    # Xóa trắng trường Quê quán (chỉ còn khoảng trắng)
+    bang.loc[0, "Quê quán"] = "   "
+    # Lưu bảng sau khi xóa trắng
+    ket_qua_moi, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang, bang_ma
+    )
+    # Đúng 1 dòng thay đổi
+    assert so_dong_da_sua == 1
+    # Ô toàn khoảng trắng được lưu thành None
+    assert ban_ghi.que_quan is None
+    # Bản ghi rời Chắc chắn vì dữ liệu nhập tay chưa xác nhận
+    assert ban_ghi not in ket_qua_moi["chac_chan"]
+    assert ban_ghi in ket_qua_moi["can_xem_lai"]
+
+
+# G8.10: giao diện tab Chắc chắn có bảng sửa và nút lưu
+def test_g8_10_tab_chac_chan_co_bang_sua_va_nut_luu(mo_app, monkeypatch):
+    """Kiểm tra AppTest thấy bảng sửa tiếng Việt, cột khóa và nút Lưu thay đổi."""
+
+    # Pipeline giả trả về 1 bản ghi hợp lệ ở nhóm Chắc chắn
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Tạo bản ghi giả hợp lệ với đầy đủ trường dữ liệu
+        ban_ghi = _tao_ban_ghi_chac_chan_mau(
+            ten_file=Path(ds_duong_dan[0]).name,
+            so_cccd="001090000001",
+            ho_ten="Nguyễn Văn An",
+        )
+        # Trả về đúng 3 nhóm, chỉ có 1 bản ghi Chắc chắn
+        return {"chac_chan": [ban_ghi], "can_xem_lai": [], "chua_ro": []}
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 1 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [("anh_mot.jpg", b"noi-dung-anh", "image/jpeg")]
+    )
+    at.run(timeout=30)
+    # Bấm nút bắt đầu trích xuất rồi chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Tab Chắc chắn có đúng 1 bảng dữ liệu (st.data_editor)
+    assert len(at.dataframe) == 1
+    # Lấy phần tử bảng đầu tiên để kiểm tra cấu hình
+    bang = at.dataframe[0]
+    # Bảng phải ở chế độ sửa cố định số dòng (FIXED = 1)
+    assert bang.proto.editing_mode == 1
+    # Đọc dữ liệu bảng và kiểm tra đủ cột tiếng Việt có dấu
+    du_lieu = bang.value
+    assert list(du_lieu.columns) == [
+        COT_MA_BAN_GHI,
+        COT_TEN_FILE,
+        *COT_DU_LIEU_BANG.values(),
+    ]
+    # Bản ghi phải có mã định danh duy nhất dạng BG-0001
+    assert du_lieu.iloc[0][COT_MA_BAN_GHI] == "BG-0001"
+    # Giá trị hiển thị đúng dữ liệu của bản ghi, giữ số 0 đầu của CCCD
+    assert du_lieu.iloc[0]["Số CCCD"] == "001090000001"
+    assert du_lieu.iloc[0]["Họ và tên"] == "Nguyễn Văn An"
+    # Cột tên file hiển thị tên file gốc thân thiện với người dùng
+    assert du_lieu.iloc[0][COT_TEN_FILE] == "anh_mot.jpg"
+    # Hai cột mã bản ghi và tên file phải bị khóa không cho sửa
+    # Đọc cấu hình cột đã serialize để kiểm tra hai cột bị khóa
+    cau_hinh_cot = json.loads(bang.proto.columns)
+    # Cột mã bản ghi phải bị khóa không cho sửa
+    assert cau_hinh_cot[COT_MA_BAN_GHI].get("disabled") is True
+    # Cột tên file phải bị khóa không cho sửa
+    assert cau_hinh_cot[COT_TEN_FILE].get("disabled") is True
+    # Các cột dữ liệu còn lại phải cho phép sửa
+    for ten_cot in COT_DU_LIEU_BANG.values():
+        # Không đặt disabled cho cột dữ liệu
+        assert cau_hinh_cot[ten_cot].get("disabled") is not True
+    # Tìm nút Lưu thay đổi nằm trong tab Chắc chắn
+    ds_nut_luu = [
+        nut for nut in at.tabs[0].button if nut.label == "Lưu thay đổi"
+    ]
+    # Phải có đúng 1 nút lưu
+    assert len(ds_nut_luu) == 1
+    # Bấm lưu khi chưa sửa ô nào thì báo không có thay đổi, không lỗi
+    ds_nut_luu[0].click()
+    at.run(timeout=30)
+    # Giao diện không phát sinh ngoại lệ
+    assert not at.exception
+    # Có thông báo không có thay đổi để lưu
+    assert _co_thong_bao(at, "Không có thay đổi nào để lưu.")
+    # Kết quả vẫn giữ nguyên bản ghi ở nhóm Chắc chắn
+    assert len(at.session_state["ket_qua"]["chac_chan"]) == 1
