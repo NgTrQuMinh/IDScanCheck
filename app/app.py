@@ -1,4 +1,4 @@
-# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.04)
+# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.05)
 # Import thư viện chuẩn để dọn thư mục tạm và xử lý đường dẫn
 import atexit
 import shutil
@@ -7,6 +7,9 @@ from pathlib import Path
 
 # Import thư viện Streamlit để dựng giao diện
 import streamlit as st
+
+# Đọc giới hạn loại file và dung lượng từ cấu hình chung của dự án
+from config import DINH_DANG_ANH_CHO_PHEP, DUNG_LUONG_TOI_DA_BYTE, DUNG_LUONG_TOI_DA_MB
 
 # Các khóa lưu trạng thái tải ảnh trong phiên làm việc
 KHOA_THU_MUC_TAM = "thu_muc_tam"
@@ -52,6 +55,32 @@ def _lay_thu_muc_tam():
     return thu_muc
 
 
+# Đổi số byte sang chuỗi MB dễ đọc (2 chữ số thập phân)
+def _hien_thi_mb(so_byte):
+    # Chia cho 1024 * 1024 rồi định dạng cố định 2 chữ số thập phân
+    return f"{so_byte / (1024 * 1024):.2f}"
+
+
+# Kiểm tra loại file và dung lượng, trả danh sách lý do bỏ qua (rỗng = hợp lệ)
+def _kiem_tra_file(ten_file, dung_luong):
+    # Danh sách lý do tiếng Việt của file này
+    ds_ly_do = []
+    # Lấy đuôi file chữ thường để so với danh sách cho phép trong config.py
+    duoi = Path(ten_file).suffix.lower()
+    # Danh sách định dạng cho phép cũng chuyển về chữ thường cho chắc chắn
+    dinh_dang_cho_phep = tuple(str(dinh_dang).lower() for dinh_dang in DINH_DANG_ANH_CHO_PHEP)
+    # File sai đuôi thì ghi rõ chỉ nhận ảnh JPG, JPEG hoặc PNG
+    if duoi not in dinh_dang_cho_phep:
+        ds_ly_do.append("chỉ nhận ảnh JPG, JPEG hoặc PNG")
+    # File vượt dung lượng tối đa lấy từ config.py thì ghi rõ số MB
+    if dung_luong > DUNG_LUONG_TOI_DA_BYTE:
+        ds_ly_do.append(
+            f"dung lượng {_hien_thi_mb(dung_luong)} MB vượt quá {DUNG_LUONG_TOI_DA_MB} MB"
+        )
+    # Trả về tất cả lý do (có thể rỗng, một hoặc cả hai lý do)
+    return ds_ly_do
+
+
 # Tạo khóa nhận diện danh sách file đang chọn để tránh ghi lại khi rerun
 def _tao_khoa_danh_sach(danh_sach_file):
     # Gồm mã file, tên file và dung lượng của từng file theo đúng thứ tự
@@ -89,11 +118,29 @@ def _luu_anh_tam(danh_sach_file):
     for thu_tu, tep in enumerate(danh_sach_file, start=1):
         # Lấy tên file an toàn để hiển thị và đặt tên file tạm
         ten_file = _lam_sach_ten_file(getattr(tep, "name", "") or "anh")
+        # Lấy dung lượng file đã tải lên, thiếu thì coi như 0 byte
+        try:
+            dung_luong = int(getattr(tep, "size", 0) or 0)
+        except (TypeError, ValueError):
+            dung_luong = 0
+        # Kiểm tra loại file và dung lượng trước khi ghi tạm
+        ds_ly_do = _kiem_tra_file(ten_file, dung_luong)
+        # File không hợp lệ thì ghi cảnh báo rõ lý do nhưng không dừng cả lô
+        if ds_ly_do:
+            ds_canh_bao.append(f"Bỏ qua {ten_file}: {', '.join(ds_ly_do)}.")
+            continue
         # Tạo đường dẫn file tạm nằm chắc trong thư mục tạm
         duong_dan_tam = Path(thu_muc) / f"{thu_tu:03d}_{ten_file}"
         try:
             # Đọc toàn bộ nội dung file đã tải lên
             noi_dung = tep.getvalue()
+            # Phòng thủ: kiểm tra lại dung lượng thật của nội dung đọc được
+            if len(noi_dung) > DUNG_LUONG_TOI_DA_BYTE:
+                ds_canh_bao.append(
+                    f"Bỏ qua {ten_file}: dung lượng {_hien_thi_mb(len(noi_dung))} MB "
+                    f"vượt quá {DUNG_LUONG_TOI_DA_MB} MB."
+                )
+                continue
             # Ghi nội dung ra file tạm
             duong_dan_tam.write_bytes(noi_dung)
         except Exception:
@@ -185,6 +232,10 @@ tep_tai_len = st.file_uploader(
     "Kéo thả hoặc chọn nhiều ảnh CCCD",  # Nhãn hiển thị trên giao diện
     accept_multiple_files=True,  # Cho phép chọn nhiều file trong một lần
     key="o_tai_anh_cccd",  # Khóa cố định để Streamlit giữ file qua các lần rerun
+    help=(  # Dòng gợi ý ngắn ngay dưới nhãn ô tải ảnh
+        "Chỉ nhận ảnh JPG, JPEG, PNG; "
+        f"mỗi ảnh tối đa {DUNG_LUONG_TOI_DA_MB} MB."
+    ),
 )
 
 # Chuẩn hóa danh sách file đã chọn về dạng list để dễ xử lý

@@ -19,6 +19,18 @@ from streamlit.testing.v1 import AppTest
 # Đường dẫn tới file giao diện cần kiểm thử
 DUONG_DAN_APP = str(Path(__file__).resolve().parents[1] / "app" / "app.py")
 
+# Dung lượng tối đa theo config.py (5 MB) quy ra byte để tạo file biên
+DUNG_LUONG_TOI_DA_BYTE = 5 * 1024 * 1024
+
+
+# Kiểm tra một câu thông báo có xuất hiện trên giao diện hay không
+def _co_thong_bao(at, noi_dung):
+    """Tìm nội dung trong các khối markdown/info/success/warning của AppTest."""
+    # Gom mọi khối có thể hiển thị thông báo cho người dùng
+    cac_khoi = list(at.markdown) + list(at.info) + list(at.success) + list(at.warning)
+    # Trả True nếu tìm thấy nội dung cần kiểm tra
+    return any(noi_dung in str(khoi.value) for khoi in cac_khoi)
+
 
 # Tạo AppTest mới và tự động dọn thư mục tạm sau khi test xong
 @pytest.fixture
@@ -61,6 +73,11 @@ def test_chua_chon_anh_hien_thong_bao(mo_app):
     # Có đúng một ô tải file và cho phép chọn nhiều file
     assert len(at.file_uploader) == 1
     assert at.file_uploader[0].accept_multiple_files is True
+    # Không truyền type để Streamlit không tự lọc và báo lỗi tiếng Anh
+    assert at.file_uploader[0].allowed_type == []
+    # Dòng gợi ý nêu rõ định dạng và giới hạn 5 MB lấy từ config.py
+    assert "JPG, JPEG, PNG" in at.file_uploader[0].proto.help
+    assert "5 MB" in at.file_uploader[0].proto.help
     # Hiển thị thông báo chưa chọn ảnh nào
     assert at.info[0].value == "Chưa chọn ảnh nào."
     # Chưa có file tạm nào
@@ -230,3 +247,88 @@ def test_doi_danh_sach_cap_nhat_file_tam(mo_app):
     assert duong_dan_moi.read_bytes() == b"noi-dung-ba"
     # Thư mục tạm cũ đã bị xóa
     assert not thu_muc_cu.exists()
+
+
+# G8.05: trộn file hợp lệ với file sai loại/quá dung lượng thì vẫn lưu file hợp lệ
+def test_bo_qua_file_sai_loai_va_qua_dung_luong(mo_app):
+    """Kiểm tra file sai loại/quá lớn bị bỏ qua nhưng file hợp lệ vẫn được lưu."""
+    # Mở ứng dụng ban đầu
+    at = mo_app()
+    # Danh sách gồm 1 ảnh hợp lệ, 1 file sai loại và 1 file quá 5 MB
+    at.file_uploader[0].set_value(
+        [
+            ("hop_le.jpg", b"noi-dung-hop-le", "image/jpeg"),
+            ("sai_loai.txt", b"khong-phai-anh", "text/plain"),
+            ("qua_5mb.jpg", b"0" * (DUNG_LUONG_TOI_DA_BYTE + 1), "image/jpeg"),
+        ]
+    )
+    # Chạy lại ứng dụng
+    at.run(timeout=30)
+    # Không phát sinh lỗi và vẫn lưu được file hợp lệ
+    assert not at.exception
+    assert len(at.session_state["anh_tam"]) == 1
+    assert Path(at.session_state["anh_tam"][0]["duong_dan_tam"]).read_bytes() == b"noi-dung-hop-le"
+    # Thông báo nêu đúng tổng số ảnh, số hợp lệ và số bị bỏ qua
+    assert _co_thong_bao(at, "Đã chọn 3 ảnh: 1 ảnh hợp lệ, 2 ảnh bị bỏ qua.")
+    # Cảnh báo nêu đúng tên file và lý do bằng tiếng Việt
+    assert len(at.warning) == 1
+    canh_bao = at.warning[0].value
+    assert "sai_loai.txt" in canh_bao
+    assert "chỉ nhận ảnh JPG, JPEG hoặc PNG" in canh_bao
+    assert "qua_5mb.jpg" in canh_bao
+    assert "vượt quá 5 MB" in canh_bao
+    # Chỉ có đúng một file tạm được tạo, file lỗi không được lưu
+    thu_muc = Path(at.session_state["thu_muc_tam"])
+    assert len(list(thu_muc.iterdir())) == 1
+
+
+# G8.05: file vừa sai loại vừa quá dung lượng phải báo đủ cả hai lý do
+def test_file_sai_loai_va_qua_lon_bao_ca_hai_ly_do(mo_app):
+    """Kiểm tra một file vi phạm cả loại lẫn dung lượng nhận đủ hai lý do."""
+    # Mở ứng dụng ban đầu
+    at = mo_app()
+    # File vừa sai đuôi vừa lớn hơn 5 MB một byte
+    at.file_uploader[0].set_value(
+        [("sai_va_lon.txt", b"0" * (DUNG_LUONG_TOI_DA_BYTE + 1), "text/plain")]
+    )
+    # Chạy lại ứng dụng
+    at.run(timeout=30)
+    # Không phát sinh lỗi và không có file tạm nào được lưu
+    assert not at.exception
+    assert at.session_state["anh_tam"] == []
+    # Thông báo 0 ảnh hợp lệ, 1 ảnh bị bỏ qua
+    assert _co_thong_bao(at, "Đã chọn 1 ảnh: 0 ảnh hợp lệ, 1 ảnh bị bỏ qua.")
+    # Một cảnh báo chứa đủ tên file và cả hai lý do
+    assert len(at.warning) == 1
+    canh_bao = at.warning[0].value
+    assert "sai_va_lon.txt" in canh_bao
+    assert "chỉ nhận ảnh JPG, JPEG hoặc PNG" in canh_bao
+    assert "5.00 MB vượt quá 5 MB" in canh_bao
+
+
+# G8.05: đúng 5 MB được nhận, lớn hơn 1 byte bị từ chối
+def test_bien_dung_luong_dung_5mb_nhan_va_hon_1_byte_tu_choi(mo_app):
+    """Kiểm tra biên dung lượng: đúng 5 MB hợp lệ, 5 MB + 1 byte bị bỏ qua."""
+    # Mở ứng dụng ban đầu
+    at = mo_app()
+    # Một file đúng 5 MB và một file lớn hơn đúng 1 byte
+    at.file_uploader[0].set_value(
+        [
+            ("dung.jpg", b"a" * DUNG_LUONG_TOI_DA_BYTE, "image/jpeg"),
+            ("hon.jpg", b"b" * (DUNG_LUONG_TOI_DA_BYTE + 1), "image/jpeg"),
+        ]
+    )
+    # Chạy lại ứng dụng
+    at.run(timeout=30)
+    # Không phát sinh lỗi, đúng file 5 MB được lưu
+    assert not at.exception
+    assert len(at.session_state["anh_tam"]) == 1
+    muc = at.session_state["anh_tam"][0]
+    assert muc["ten_goc"] == "dung.jpg"
+    assert muc["kich_thuoc"] == DUNG_LUONG_TOI_DA_BYTE
+    # Thông báo 1 ảnh hợp lệ, 1 ảnh bị bỏ qua và cảnh báo đúng file lớn hơn
+    assert _co_thong_bao(at, "Đã chọn 2 ảnh: 1 ảnh hợp lệ, 1 ảnh bị bỏ qua.")
+    assert len(at.warning) == 1
+    assert "hon.jpg" in at.warning[0].value
+    assert "dung.jpg" not in at.warning[0].value
+    assert "5.00 MB vượt quá 5 MB" in at.warning[0].value
