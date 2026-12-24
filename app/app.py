@@ -8,14 +8,89 @@ from pathlib import Path
 # Import thư viện Streamlit để dựng giao diện
 import streamlit as st
 
-# Đọc giới hạn loại file và dung lượng từ cấu hình chung của dự án
-from config import DINH_DANG_ANH_CHO_PHEP, DUNG_LUONG_TOI_DA_BYTE, DUNG_LUONG_TOI_DA_MB
+# Đọc giới hạn loại file, dung lượng và tên 3 nhóm từ cấu hình chung của dự án
+from config import (
+    DINH_DANG_ANH_CHO_PHEP,
+    DUNG_LUONG_TOI_DA_BYTE,
+    DUNG_LUONG_TOI_DA_MB,
+    TEN_NHOM,
+)
+
+# Hàm xử lý nhiều ảnh của pipeline (mặc định không dùng AI)
+from core.pipeline import process_nhieu
 
 # Các khóa lưu trạng thái tải ảnh trong phiên làm việc
 KHOA_THU_MUC_TAM = "thu_muc_tam"
 KHOA_ANH_TAM = "anh_tam"
 KHOA_CANH_BAO = "canh_bao_tai_len"
 KHOA_KHOA_DANH_SACH = "khoa_danh_sach"
+KHOA_KET_QUA = "ket_qua"
+
+# Tên trường tiếng Việt có dấu dùng để ghép câu hướng dẫn (chỉ dùng tên trường, không dùng giá trị)
+TEN_TRUONG_HIEN_THI = {
+    "so_cccd": "số CCCD",
+    "ho_ten": "họ tên",
+    "ngay_sinh": "ngày sinh",
+    "gioi_tinh": "giới tính",
+    "que_quan": "quê quán",
+    "noi_thuong_tru": "nơi thường trú",
+    "ngay_cap": "ngày cấp",
+    "ngay_het_han": "ngày hết hạn",
+}
+
+# Đổi mã cảnh báo ảnh kỹ thuật ("mo", "qua_toi", ...) sang khóa thân thiện
+ANH_XA_CANH_BAO_ANH = {
+    "mo": "anh_mo",
+    "qua_toi": "anh_qua_toi",
+    "qua_sang": "anh_qua_sang",
+    "qua_nho": "anh_qua_nho",
+}
+
+# Thông báo thân thiện cho lỗi chất lượng ảnh (hướng dẫn chụp lại) và một số mã cố định
+BANG_THONG_BAO_THAN_THIEN = {
+    # Nhóm lỗi chất lượng ảnh: người dùng nên chụp lại
+    "anh_mo": "Ảnh hơi mờ, hãy chụp lại ở nơi đủ sáng.",
+    "anh_qua_toi": "Ảnh quá tối, hãy chụp lại ở nơi đủ sáng.",
+    "anh_qua_sang": "Ảnh bị chói sáng, hãy chụp lại tránh ánh sáng chiếu trực tiếp.",
+    "anh_qua_nho": "Ảnh quá nhỏ, hãy chụp lại gần hơn để thấy rõ thẻ.",
+    "L02": "Không đọc được thông tin trên thẻ, hãy chụp lại rõ hơn.",
+    "L03": "File ảnh bị hỏng, sai định dạng hoặc quá 5 MB; hãy chọn ảnh JPG/PNG khác rồi chụp lại.",
+    "L04": "Ảnh chưa đủ rõ (mờ, tối, chói hoặc quá nhỏ), hãy chụp lại.",
+    # Nhóm lỗi dữ liệu/khác: kiểm tra và sửa tay, không bảo chụp lại
+    "L08": "Số CCCD không khớp với giới tính hoặc năm sinh, hãy kiểm tra và sửa tay.",
+    "L10": "Số CCCD bị trùng với ảnh khác trong lô, hãy kiểm tra và sửa tay nếu cần.",
+    "L12": "Dữ liệu nhập tay chưa được xác nhận, hãy kiểm tra và sửa tay nếu cần.",
+    "L13": "Có lỗi khi xử lý ảnh, hãy thử lại hoặc nhập tay.",
+}
+
+# Mẫu câu có ghép tên trường cho các mã gắn với một trường cụ thể
+# Mỗi giá trị gồm: (câu khi có tên trường hợp lệ, câu khi không có/không rõ tên trường)
+BANG_THONG_BAO_THEO_TRUONG = {
+    "L01": (
+        "Thiếu {truong}, hãy kiểm tra và nhập tay.",
+        "Thiếu thông tin bắt buộc, hãy kiểm tra và nhập tay.",
+    ),
+    "L05": (
+        "Hãy kiểm tra và sửa tay {truong} vì chữ đọc chưa chắc chắn.",
+        "Có thông tin đọc chưa chắc chắn, hãy kiểm tra và sửa tay.",
+    ),
+    "L06": (
+        "Hãy kiểm tra và sửa tay {truong}.",
+        "Thông tin trên thẻ chưa đúng, hãy kiểm tra và sửa tay.",
+    ),
+    "L07": (
+        "Hãy kiểm tra và sửa tay {truong}.",
+        "Thông tin trên thẻ chưa hợp lệ, hãy kiểm tra và sửa tay.",
+    ),
+    "L09": (
+        "Hãy kiểm tra và sửa tay {truong} vì QR và OCR khác nhau.",
+        "Thông tin QR và OCR khác nhau, hãy kiểm tra và sửa tay.",
+    ),
+    "L11": (
+        "Hãy kiểm tra và sửa tay {truong} vì có ký tự lạ.",
+        "Thông tin có ký tự lạ, hãy kiểm tra và sửa tay.",
+    ),
+}
 
 
 # Làm sạch tên file gốc để an toàn khi đặt tên file trong thư mục tạm
@@ -61,6 +136,141 @@ def _hien_thi_mb(so_byte):
     return f"{so_byte / (1024 * 1024):.2f}"
 
 
+# Lấy câu hướng dẫn thân thiện từ mã kỹ thuật (và tên trường nếu có)
+def lay_thong_bao_than_thien(ma, truong=None, thong_bao_goc=None):
+    """Đổi mã kỹ thuật (L01..L13, mo, qua_toi...) thành câu tiếng Việt dễ hiểu."""
+    # Chuẩn hóa mã về chuỗi, bỏ khoảng trắng thừa
+    ma_chuan = str(ma or "").strip()
+    # Đổi mã cảnh báo ảnh gốc ("mo", "qua_toi", ...) sang khóa trong bảng thông báo
+    ma_chuan = ANH_XA_CANH_BAO_ANH.get(ma_chuan, ma_chuan)
+    # Các mã gắn với một trường: ghép tên trường tiếng Việt nếu nhận ra
+    if ma_chuan in BANG_THONG_BAO_THEO_TRUONG:
+        # Lấy mẫu câu có tên trường và mẫu câu dự phòng khi thiếu/không rõ trường
+        mau_co_truong, mau_khong_truong = BANG_THONG_BAO_THEO_TRUONG[ma_chuan]
+        # Chỉ tra tên trường, tuyệt đối không dùng giá trị của trường
+        ten_truong = TEN_TRUONG_HIEN_THI.get(str(truong or "").strip())
+        # Có tên trường hợp lệ thì ghép vào câu
+        if ten_truong:
+            return mau_co_truong.format(truong=ten_truong)
+        # Trường lạ hoặc thiếu thì bỏ phần tên trường
+        return mau_khong_truong
+    # Các mã cố định (lỗi chất lượng ảnh, L02, L03, L04, L08, L10, L12, L13)
+    if ma_chuan in BANG_THONG_BAO_THAN_THIEN:
+        return BANG_THONG_BAO_THAN_THIEN[ma_chuan]
+    # Mã lạ: dùng câu gốc nếu có, không thì câu mặc định thân thiện
+    if thong_bao_goc is not None and str(thong_bao_goc).strip():
+        return str(thong_bao_goc).strip()
+    return "Cần kiểm tra lại kết quả này."
+
+
+# Thêm một câu vào danh sách nếu chưa có (giữ nguyên thứ tự xuất hiện)
+def _them_cau_khong_trung(danh_sach, cau):
+    # Bỏ qua câu rỗng hoặc câu đã xuất hiện
+    if cau and cau not in danh_sach:
+        danh_sach.append(cau)
+
+
+# Lấy toàn bộ câu hướng dẫn thân thiện của một bản ghi để hiển thị
+def thong_bao_cua_ban_ghi(ban_ghi):
+    """Gom câu hướng dẫn thân thiện từ cảnh báo ảnh và lý do của bản ghi."""
+    # Danh sách câu kết quả, không lặp lại
+    ds_thong_bao = []
+    # Cảnh báo chất lượng ảnh (mờ, tối, sáng, nhỏ) được ưu tiên hiển thị trước
+    ds_canh_bao_anh = getattr(ban_ghi, "canh_bao_anh", None) or []
+    # Đánh dấu đã có câu cho cảnh báo ảnh để không lặp lại lý do L04 chung
+    co_canh_bao_anh = False
+    # Duyệt từng mã cảnh báo ảnh và đổi sang câu hướng dẫn chụp lại
+    for ma_anh in ds_canh_bao_anh:
+        # Đổi mã ảnh ("mo", ...) thành câu thân thiện
+        cau_anh = lay_thong_bao_than_thien(ma_anh)
+        # Ghi nhận đã có câu cảnh báo ảnh
+        if cau_anh:
+            co_canh_bao_anh = True
+        # Thêm câu vào kết quả, tránh trùng
+        _them_cau_khong_trung(ds_thong_bao, cau_anh)
+    # Duyệt các lý do nghiệp vụ (L01..L13) của bản ghi
+    for ly_do in getattr(ban_ghi, "ly_do", None) or []:
+        # Bỏ qua phần tử không đúng cấu trúc để app không sập
+        if not isinstance(ly_do, dict):
+            continue
+        # Lấy mã lý do và tên trường liên quan (nếu có)
+        ma = ly_do.get("ma")
+        # Nếu đã có câu cụ thể cho cảnh báo ảnh thì bỏ qua L04 chung để khỏi lặp
+        if ma == "L04" and co_canh_bao_anh:
+            continue
+        # Đổi mã lý do thành câu thân thiện, ghép tên trường tiếng Việt nếu có
+        cau = lay_thong_bao_than_thien(ma, ly_do.get("truong"), ly_do.get("thong_bao"))
+        # Thêm câu vào kết quả, tránh trùng
+        _them_cau_khong_trung(ds_thong_bao, cau)
+    # Bản ghi cần xem lại/chưa rõ nhưng không có lý do nào thì vẫn báo chung
+    if not ds_thong_bao and getattr(ban_ghi, "trang_thai", None) in ("can_xem_lai", "chua_ro"):
+        ds_thong_bao.append("Cần kiểm tra lại kết quả này.")
+    # Trả về danh sách câu hướng dẫn thân thiện
+    return ds_thong_bao
+
+
+# Tạo bảng tra tên file tạm -> tên file gốc để hiển thị thân thiện
+def _bang_ten_file_goc(ds_anh_tam):
+    # Từ điển ánh xạ basename file tạm sang tên file gốc
+    bang_ten = {}
+    # Duyệt từng mục ảnh tạm trong phiên
+    for muc in ds_anh_tam or []:
+        # Bỏ qua mục không đúng cấu trúc
+        if not isinstance(muc, dict):
+            continue
+        # Lấy đường dẫn file tạm và tên file gốc
+        duong_dan_tam = muc.get("duong_dan_tam")
+        ten_goc = muc.get("ten_goc")
+        # Chỉ ghi nhận khi có đủ hai thông tin
+        if duong_dan_tam and ten_goc:
+            bang_ten[Path(str(duong_dan_tam)).name] = str(ten_goc)
+    # Trả về bảng ánh xạ tên file
+    return bang_ten
+
+
+# Xóa kết quả xử lý cũ khi danh sách ảnh thay đổi
+def _xoa_ket_qua_xu_ly():
+    # Đặt kết quả về None để giao diện không hiển thị kết quả của lần chọn trước
+    st.session_state[KHOA_KET_QUA] = None
+
+
+# Hiển thị tổng kết và thông báo dễ hiểu sau khi xử lý ảnh
+def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
+    # Bỏ qua nếu kết quả không đúng kiểu từ điển
+    if not isinstance(ket_qua, dict):
+        return
+    # Lấy danh sách bản ghi từng nhóm, phòng thủ nếu giá trị không phải list
+    ds_chac_chan = ket_qua.get("chac_chan") or []
+    ds_can_xem_lai = ket_qua.get("can_xem_lai") or []
+    ds_chua_ro = ket_qua.get("chua_ro") or []
+    ds_chac_chan = list(ds_chac_chan) if isinstance(ds_chac_chan, (list, tuple)) else []
+    ds_can_xem_lai = list(ds_can_xem_lai) if isinstance(ds_can_xem_lai, (list, tuple)) else []
+    ds_chua_ro = list(ds_chua_ro) if isinstance(ds_chua_ro, (list, tuple)) else []
+    # Tổng số bản ghi đã xử lý và bảng đổi tên file gốc
+    tong_so = len(ds_chac_chan) + len(ds_can_xem_lai) + len(ds_chua_ro)
+    bang_ten_file = _bang_ten_file_goc(ds_anh_tam)
+    # Hiển thị dòng tổng kết số lượng 3 nhóm
+    st.success(
+        f"Đã xử lý xong {tong_so} ảnh: Chắc chắn {len(ds_chac_chan)}, "
+        f"Cần xem lại {len(ds_can_xem_lai)}, Chưa rõ {len(ds_chua_ro)}."
+    )
+    # Hiển thị hướng dẫn thân thiện cho các bản ghi cần xem lại / chưa rõ
+    for trang_thai, ds_ban_ghi in (("can_xem_lai", ds_can_xem_lai), ("chua_ro", ds_chua_ro)):
+        # Duyệt từng bản ghi cần người dùng chú ý
+        for ban_ghi in ds_ban_ghi:
+            # Lấy tên file gốc nếu ánh xạ được, không thì dùng tên file trong bản ghi
+            ten_file = str(getattr(ban_ghi, "ten_file", "") or "?")
+            ten_hien_thi = bang_ten_file.get(Path(ten_file).name, ten_file)
+            # Lấy danh sách câu hướng dẫn thân thiện của bản ghi
+            ds_thong_bao = thong_bao_cua_ban_ghi(ban_ghi)
+            # Không có thông báo nào thì bỏ qua
+            if not ds_thong_bao:
+                continue
+            # Hiển thị tên file và nhóm kết quả, sau đó là các câu hướng dẫn
+            st.markdown(f"**{ten_hien_thi}** — {TEN_NHOM.get(trang_thai, trang_thai)}")
+            st.warning("\n".join(f"- {thong_bao}" for thong_bao in ds_thong_bao))
+
+
 # Kiểm tra loại file và dung lượng, trả danh sách lý do bỏ qua (rỗng = hợp lệ)
 def _kiem_tra_file(ten_file, dung_luong):
     # Danh sách lý do tiếng Việt của file này
@@ -103,12 +313,16 @@ def _xoa_trang_thai_tai_anh():
     st.session_state[KHOA_ANH_TAM] = []
     st.session_state[KHOA_CANH_BAO] = []
     st.session_state[KHOA_KHOA_DANH_SACH] = ()
+    # Xóa kết quả xử lý cũ để không hiển thị nhầm
+    _xoa_ket_qua_xu_ly()
 
 
 # Lưu tạm toàn bộ file người dùng vừa chọn vào thư mục tạm của phiên
 def _luu_anh_tam(danh_sach_file):
     # Xóa thư mục tạm cũ để không lẫn file của lần chọn trước
     _xoa_thu_muc(st.session_state.get(KHOA_THU_MUC_TAM))
+    # Danh sách file thay đổi thì kết quả xử lý cũ không còn đúng nữa
+    _xoa_ket_qua_xu_ly()
     # Danh sách file đã lưu tạm thành công và danh sách cảnh báo
     ds_anh_tam = []
     ds_canh_bao = []
@@ -280,3 +494,82 @@ else:
         st.success(
             f"Đã chọn {len(danh_sach_file)} ảnh hợp lệ và lưu tạm xong."
         )
+
+# --- G8.06: Nút bắt đầu trích xuất và thanh tiến độ ---
+
+# Lấy danh sách ảnh tạm hiện có trong phiên (rỗng nếu chưa chọn ảnh)
+ds_anh_tam = st.session_state.get(KHOA_ANH_TAM, [])
+# Chỉ lấy các mục đúng cấu trúc có đường dẫn file tạm để đưa vào pipeline
+ds_duong_dan_xu_ly = [
+    str(muc["duong_dan_tam"])
+    for muc in (ds_anh_tam if isinstance(ds_anh_tam, list) else [])
+    if isinstance(muc, dict) and muc.get("duong_dan_tam")
+]
+# Tổng số ảnh hợp lệ sẽ được xử lý
+tong_so_anh = len(ds_duong_dan_xu_ly)
+# Nút bắt đầu trích xuất; chưa có ảnh hợp lệ thì vô hiệu hóa
+nut_bat_dau = st.button(
+    "Bắt đầu trích xuất",
+    type="primary",
+    key="nut_bat_dau_trich_xuat",
+    disabled=(tong_so_anh == 0),
+    width="stretch",
+)
+# Lấy kết quả đã có trong phiên (nếu có) để giữ nguyên trạng thái sau rerun
+ket_qua_cu = st.session_state.get(KHOA_KET_QUA)
+# Đặt trạng thái ban đầu cho thanh tiến độ
+if isinstance(ket_qua_cu, dict) and tong_so_anh > 0:
+    # Đã có kết quả cho danh sách ảnh hiện tại: thanh đầy và báo đã xử lý xong
+    thanh_tien_do = st.progress(
+        1.0, text=f"Đã xử lý {tong_so_anh}/{tong_so_anh} ảnh"
+    )
+else:
+    # Chưa xử lý: thanh rỗng và nhắc người dùng bấm nút
+    thanh_tien_do = st.progress(0.0, text="Chưa bắt đầu trích xuất.")
+
+# Khi người dùng bấm nút và có ảnh hợp lệ thì chạy pipeline
+if nut_bat_dau and tong_so_anh > 0:
+    # Xóa kết quả cũ trước khi chạy lại để tránh hiển thị nhầm
+    _xoa_ket_qua_xu_ly()
+
+    # Callback cập nhật thanh tiến độ sau mỗi ảnh pipeline xử lý xong
+    def _cap_nhat_tien_do(da_xong, tong_so, ban_ghi):
+        # Tính tỷ lệ đã xong, phòng thủ nếu tổng số không hợp lệ
+        try:
+            ty_le = float(da_xong) / float(tong_so)
+        except (TypeError, ValueError, ZeroDivisionError):
+            ty_le = 0.0
+        # Giới hạn tỷ lệ trong khoảng 0..1 để thuộc tính tiến độ luôn hợp lệ
+        ty_le = max(0.0, min(1.0, ty_le))
+        # Hiển thị tiến độ đang chạy theo đúng mẫu "Đang xử lý ảnh k/N"
+        thanh_tien_do.progress(
+            ty_le, text=f"Đang xử lý ảnh {da_xong}/{tong_so}"
+        )
+
+    # Bọc lời gọi pipeline để lỗi bất ngờ không làm sập ứng dụng
+    try:
+        # Xử lý tuần tự danh sách ảnh tạm; bỏ trống dung_ai để dùng mặc định False
+        ket_qua_moi = process_nhieu(
+            ds_duong_dan_xu_ly, callback_tien_do=_cap_nhat_tien_do
+        )
+        # Kiểm tra kết quả trả về đúng cấu trúc từ điển
+        if not isinstance(ket_qua_moi, dict):
+            raise ValueError("ket_qua_khong_hop_le")
+    except Exception:
+        # Có lỗi: xóa kết quả, đưa thanh về ban đầu và báo câu thân thiện
+        _xoa_ket_qua_xu_ly()
+        thanh_tien_do.progress(0.0, text="Chưa bắt đầu trích xuất.")
+        st.error("Có lỗi khi xử lý ảnh, hãy thử lại hoặc nhập tay.")
+    else:
+        # Lưu kết quả vào phiên làm việc để không mất khi rerun
+        st.session_state[KHOA_KET_QUA] = ket_qua_moi
+        # Khi xử lý xong đổi dòng trạng thái để không gây hiểu nhầm đang chạy
+        thanh_tien_do.progress(
+            1.0, text=f"Đã xử lý {tong_so_anh}/{tong_so_anh} ảnh"
+        )
+
+# Hiển thị tổng kết và hướng dẫn thân thiện nếu đã có kết quả cho danh sách hiện tại
+ket_qua_hien_tai = st.session_state.get(KHOA_KET_QUA)
+if isinstance(ket_qua_hien_tai, dict) and tong_so_anh > 0:
+    # Gọi hàm hiển thị kết quả (G8.06) kèm thông báo dễ hiểu (G8.07)
+    _hien_thi_ket_qua(ket_qua_hien_tai, ds_anh_tam)

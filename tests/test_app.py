@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Kiểm thử G8.04–G8.05 cho app/app.py (pytest + AppTest, offline).
+"""Kiểm thử G8.04–G8.07 cho app/app.py (pytest + AppTest, offline).
 
 Chỉ dùng dữ liệu giả trong bộ nhớ; không gọi mạng, không dùng ảnh thật.
+Pipeline được thay bằng hàm giả để kiểm tra nút trích xuất, tiến độ và
+cách hiển thị thông báo thân thiện.
 Các file tạm do ứng dụng tạo ra được dọn sạch sau mỗi test.
 
 Cách chạy thử (tại thư mục gốc dự án):
@@ -14,7 +16,11 @@ import shutil
 from pathlib import Path
 
 import pytest
+from streamlit.elements.progress import ProgressMixin
 from streamlit.testing.v1 import AppTest
+
+from core import pipeline
+from core.models import BanGhi, tao_ly_do
 
 # Đường dẫn tới file giao diện cần kiểm thử
 DUONG_DAN_APP = str(Path(__file__).resolve().parents[1] / "app" / "app.py")
@@ -25,11 +31,36 @@ DUNG_LUONG_TOI_DA_BYTE = 5 * 1024 * 1024
 
 # Kiểm tra một câu thông báo có xuất hiện trên giao diện hay không
 def _co_thong_bao(at, noi_dung):
-    """Tìm nội dung trong các khối markdown/info/success/warning của AppTest."""
+    """Tìm nội dung trong các khối markdown/info/success/warning/error của AppTest."""
     # Gom mọi khối có thể hiển thị thông báo cho người dùng
-    cac_khoi = list(at.markdown) + list(at.info) + list(at.success) + list(at.warning)
+    cac_khoi = (
+        list(at.markdown)
+        + list(at.info)
+        + list(at.success)
+        + list(at.warning)
+        + list(at.error)
+    )
     # Trả True nếu tìm thấy nội dung cần kiểm tra
     return any(noi_dung in str(khoi.value) for khoi in cac_khoi)
+
+
+# Lấy toàn bộ nội dung các khối cảnh báo đang hiển thị
+def _ds_noi_dung_canh_bao(at):
+    """Trả về danh sách chuỗi của các khối st.warning trên giao diện."""
+    # Mỗi khối cảnh báo tương ứng một chuỗi nội dung
+    return [str(khoi.value) for khoi in at.warning]
+
+
+# Tìm khối cảnh báo chứa đoạn văn cần kiểm tra
+def _tim_canh_bao(at, doan_van):
+    """Trả về nội dung cảnh báo đầu tiên có chứa đoạn văn; báo lỗi nếu không có."""
+    # Duyệt từng khối cảnh báo đang hiển thị
+    for noi_dung in _ds_noi_dung_canh_bao(at):
+        # Trả về ngay khi gặp đoạn văn cần tìm
+        if doan_van in noi_dung:
+            return noi_dung
+    # Không tìm thấy thì báo lỗi rõ ràng cho test
+    raise AssertionError(f"Không tìm thấy cảnh báo chứa: {doan_van}")
 
 
 # Tạo AppTest mới và tự động dọn thư mục tạm sau khi test xong
@@ -332,3 +363,600 @@ def test_bien_dung_luong_dung_5mb_nhan_va_hon_1_byte_tu_choi(mo_app):
     assert "hon.jpg" in at.warning[0].value
     assert "dung.jpg" not in at.warning[0].value
     assert "5.00 MB vượt quá 5 MB" in at.warning[0].value
+
+
+# G8.06: nút trích xuất tồn tại và bị khóa khi chưa có ảnh hợp lệ
+def test_g8_06_nut_trich_xuat_ton_tai_va_bi_khoa_khi_chua_co_anh(mo_app):
+    """Kiểm tra nút 'Bắt đầu trích xuất' và thanh tiến độ ở trạng thái ban đầu."""
+    # Mở ứng dụng lúc chưa chọn ảnh nào
+    at = mo_app()
+    # Không phát sinh lỗi khi dựng giao diện
+    assert not at.exception
+    # Có đúng một nút bắt đầu trích xuất và đang bị vô hiệu hóa
+    assert len(at.button) == 1
+    assert at.button[0].label == "Bắt đầu trích xuất"
+    assert at.button[0].disabled is True
+    # Có đúng một thanh tiến độ đang ở 0% kèm dòng nhắc bắt đầu
+    assert len(at.get("progress")) == 1
+    thanh = at.get("progress")[0].proto
+    assert thanh.value == 0
+    assert thanh.text == "Chưa bắt đầu trích xuất."
+
+
+# G8.06: bấm nút thì chạy pipeline giả, cập nhật tiến độ, lưu kết quả và không chạy lại khi rerun
+def test_g8_06_bam_nut_cap_nhat_tien_do_luu_ket_qua_va_rerun_khong_chay_lai(
+    mo_app, monkeypatch
+):
+    """Kiểm tra luồng trích xuất đầy đủ với pipeline giả, không gọi OCR/mạng."""
+    # Ghi lại mọi lần gọi thanh tiến độ để kiểm tra dòng chữ trong lúc chạy
+    cac_loi_goi_progress = []
+    ham_progress_goc = ProgressMixin.progress
+
+    # Hàm bọc ghi lại giá trị và dòng chữ rồi gọi lại hàm gốc của Streamlit
+    def ghi_lai_progress(self, *args, **kwargs):
+        # Lấy giá trị tiến độ từ tham số vị trí hoặc từ khóa
+        gia_tri = args[0] if args else kwargs.get("value")
+        # Lấy dòng chữ từ tham số từ khóa hoặc tham số vị trí thứ hai
+        noi_dung = kwargs.get("text")
+        if noi_dung is None and len(args) > 1:
+            noi_dung = args[1]
+        # Lưu lại một bản ghi để kiểm tra thứ tự cập nhật
+        cac_loi_goi_progress.append((gia_tri, noi_dung))
+        # Gọi hàm gốc để giao diện vẫn cập nhật bình thường
+        return ham_progress_goc(self, *args, **kwargs)
+
+    # Thay tạm phương thức progress bằng hàm ghi lại
+    monkeypatch.setattr(ProgressMixin, "progress", ghi_lai_progress)
+
+    # Danh sách ghi lại các lần pipeline giả được gọi
+    cac_lan_goi = []
+
+    # Pipeline giả: nhận danh sách đường dẫn, gọi callback từng ảnh và trả BanGhi giả
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Chuyển danh sách đường dẫn về list để ghi lại
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Lưu lại danh sách và cờ dung_ai để kiểm tra sau
+        cac_lan_goi.append({"danh_sach": ds_duong_dan, "dung_ai": dung_ai})
+        # Khởi tạo kết quả 3 nhóm rỗng
+        ket_qua = {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+        # Tạo một bản ghi giả cho mỗi ảnh theo thứ tự đầu vào
+        for vi_tri, duong_dan in enumerate(ds_duong_dan, start=1):
+            # Bản ghi giả luôn thuộc nhóm chắc chắn để tổng kết dễ đối chiếu
+            ban_ghi = BanGhi(
+                ten_file=Path(duong_dan).name,
+                trang_thai="chac_chan",
+            )
+            # Thêm bản ghi vào nhóm chắc chắn
+            ket_qua["chac_chan"].append(ban_ghi)
+            # Gọi callback tiến độ giống pipeline thật sau mỗi ảnh
+            if callback_tien_do is not None:
+                callback_tien_do(vi_tri, len(ds_duong_dan), ban_ghi)
+        # Trả về kết quả 3 nhóm
+        return ket_qua
+
+    # Gắn pipeline giả vào module core.pipeline để app/app.py dùng khi chạy
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên hai ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+        ]
+    )
+    # Chạy lại để lưu tạm hai ảnh
+    at.run(timeout=30)
+    # Không phát sinh lỗi và nút bắt đầu được bật khi có ảnh hợp lệ
+    assert not at.exception
+    assert at.button[0].disabled is False
+    # Ghi lại danh sách đường dẫn tạm mà app đã tạo
+    ds_tam = [muc["duong_dan_tam"] for muc in at.session_state["anh_tam"]]
+
+    # Bấm nút bắt đầu trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    # Không có ngoại lệ lọt ra giao diện
+    assert not at.exception
+    # Pipeline giả được gọi đúng một lần, đúng danh sách ảnh tạm, không bật AI
+    assert len(cac_lan_goi) == 1
+    assert cac_lan_goi[0]["danh_sach"] == ds_tam
+    assert cac_lan_goi[0]["dung_ai"] is False
+    # Kết quả được lưu vào session_state với đúng 3 khóa và 2 bản ghi
+    ket_qua = at.session_state["ket_qua"]
+    assert isinstance(ket_qua, dict)
+    assert set(ket_qua) == {"chac_chan", "can_xem_lai", "chua_ro"}
+    assert len(ket_qua["chac_chan"]) == 2
+    # Dòng tổng kết hiển thị đúng số lượng từng nhóm
+    assert _co_thong_bao(
+        at, "Đã xử lý xong 2 ảnh: Chắc chắn 2, Cần xem lại 0, Chưa rõ 0."
+    )
+
+    # Kiểm tra dòng tiến độ: đang chạy là 'Đang xử lý ảnh k/N', xong là 'Đã xử lý N/N ảnh'
+    cac_dong = [noi_dung for _, noi_dung in cac_loi_goi_progress if noi_dung]
+    assert "Đang xử lý ảnh 1/2" in cac_dong
+    assert "Đang xử lý ảnh 2/2" in cac_dong
+    assert "Đã xử lý 2/2 ảnh" in cac_dong
+    assert (
+        cac_dong.index("Đang xử lý ảnh 1/2")
+        < cac_dong.index("Đang xử lý ảnh 2/2")
+        < cac_dong.index("Đã xử lý 2/2 ảnh")
+    )
+    # Lần cập nhật hoàn tất dùng giá trị 1.0 và đúng dòng 'Đã xử lý 2/2 ảnh'
+    lan_hoan_tat = [
+        (gia_tri, noi_dung)
+        for gia_tri, noi_dung in cac_loi_goi_progress
+        if noi_dung == "Đã xử lý 2/2 ảnh"
+    ]
+    assert lan_hoan_tat
+    assert lan_hoan_tat[-1][0] == 1.0
+    # Thanh tiến độ cuối cùng đạt 100% và không còn hiển thị 'Đang xử lý'
+    thanh = at.get("progress")[0].proto
+    assert thanh.value == 100
+    assert thanh.text == "Đã xử lý 2/2 ảnh"
+
+    # Rerun không bấm lại: kết quả vẫn còn, pipeline không bị gọi lại
+    at.run(timeout=30)
+    assert not at.exception
+    assert len(cac_lan_goi) == 1
+    assert at.session_state["ket_qua"] is not None
+    assert at.get("progress")[0].proto.value == 100
+    assert at.get("progress")[0].proto.text == "Đã xử lý 2/2 ảnh"
+    assert _co_thong_bao(
+        at, "Đã xử lý xong 2 ảnh: Chắc chắn 2, Cần xem lại 0, Chưa rõ 0."
+    )
+
+    # Đổi danh sách ảnh: kết quả cũ bị xóa và thanh trở về trạng thái ban đầu
+    at.file_uploader[0].set_value(
+        [("ba.png", b"noi-dung-ba", "image/png")]
+    )
+    at.run(timeout=30)
+    assert not at.exception
+    assert at.session_state["ket_qua"] is None
+    assert at.get("progress")[0].proto.value == 0
+    assert at.get("progress")[0].proto.text == "Chưa bắt đầu trích xuất."
+    assert not _co_thong_bao(at, "Đã xử lý xong")
+
+    # Xóa hết ảnh: nút trích xuất bị khóa lại và không còn kết quả
+    at.file_uploader[0].clear()
+    at.run(timeout=30)
+    assert not at.exception
+    assert at.button[0].disabled is True
+    assert at.session_state["ket_qua"] is None
+
+
+# G8.06: điều chỉnh 3 - dòng tiến độ đổi từ "Đang xử lý ảnh k/N" sang "Đã xử lý N/N ảnh"
+def test_g8_06_dong_tien_do_chuyen_tu_dang_xu_ly_sang_da_xu_ly(
+    mo_app, monkeypatch
+):
+    """Kiểm tra riêng dòng tiến độ khi đang chạy và sau khi xử lý xong."""
+    # Ghi lại mọi lần cập nhật tiến độ dưới dạng (giá trị, dòng chữ)
+    cac_cap_nhat = []
+    # Lưu hàm gốc để gọi lại sau khi ghi nhận
+    ham_progress_goc = ProgressMixin.progress
+
+    # Hàm bọc ghi lại giá trị và dòng chữ rồi gọi lại hàm gốc của Streamlit
+    def ghi_lai_progress(self, *args, **kwargs):
+        # Lấy giá trị tiến độ từ tham số vị trí hoặc từ khóa
+        gia_tri = args[0] if args else kwargs.get("value")
+        # Lấy dòng chữ từ tham số từ khóa hoặc tham số vị trí thứ hai
+        noi_dung = kwargs.get("text")
+        if noi_dung is None and len(args) > 1:
+            noi_dung = args[1]
+        # Lưu lại một bản ghi để kiểm tra thứ tự cập nhật
+        cac_cap_nhat.append((gia_tri, noi_dung))
+        # Gọi hàm gốc để giao diện vẫn cập nhật bình thường
+        return ham_progress_goc(self, *args, **kwargs)
+
+    # Thay tạm phương thức progress bằng hàm ghi lại
+    monkeypatch.setattr(ProgressMixin, "progress", ghi_lai_progress)
+
+    # Pipeline giả: báo callback tiến độ cho từng ảnh rồi trả kết quả hợp lệ
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Chuyển danh sách đường dẫn về list để đếm tổng số ảnh
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Khởi tạo kết quả 3 nhóm rỗng
+        ket_qua = {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+        # Tạo một bản ghi giả cho mỗi ảnh theo thứ tự đầu vào
+        for vi_tri, duong_dan in enumerate(ds_duong_dan, start=1):
+            # Bản ghi giả luôn thuộc nhóm chắc chắn
+            ban_ghi = BanGhi(
+                ten_file=Path(duong_dan).name,
+                trang_thai="chac_chan",
+            )
+            # Thêm bản ghi vào nhóm chắc chắn
+            ket_qua["chac_chan"].append(ban_ghi)
+            # Gọi callback tiến độ giống pipeline thật sau mỗi ảnh
+            if callback_tien_do is not None:
+                callback_tien_do(vi_tri, len(ds_duong_dan), ban_ghi)
+        # Trả về kết quả 3 nhóm
+        return ket_qua
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên ba ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+            ("ba.jpg", b"noi-dung-ba", "image/jpeg"),
+        ]
+    )
+    # Chạy lại để lưu tạm ba ảnh
+    at.run(timeout=30)
+    assert not at.exception
+    # Xóa lịch sử cập nhật của lần dựng giao diện trước khi bấm nút
+    cac_cap_nhat.clear()
+
+    # Bấm nút bắt đầu trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+
+    # Lấy các dòng chữ tiến độ theo đúng thứ tự đã cập nhật
+    cac_dong = [noi_dung for _, noi_dung in cac_cap_nhat if noi_dung]
+    # Trong lúc chạy phải là "Đang xử lý ảnh k/N" theo đúng thứ tự từng ảnh
+    assert "Đang xử lý ảnh 1/3" in cac_dong
+    assert "Đang xử lý ảnh 2/3" in cac_dong
+    assert "Đang xử lý ảnh 3/3" in cac_dong
+    # Khi xong phải đổi thành "Đã xử lý N/N ảnh"
+    assert "Đã xử lý 3/3 ảnh" in cac_dong
+    assert (
+        cac_dong.index("Đang xử lý ảnh 1/3")
+        < cac_dong.index("Đang xử lý ảnh 2/3")
+        < cac_dong.index("Đang xử lý ảnh 3/3")
+        < cac_dong.index("Đã xử lý 3/3 ảnh")
+    )
+    # Lần cập nhật cuối cùng dùng giá trị 1.0 và dòng "Đã xử lý 3/3 ảnh"
+    assert cac_cap_nhat[-1] == (1.0, "Đã xử lý 3/3 ảnh")
+    # Thanh tiến độ cuối cùng đạt 100% và không còn dòng "Đang xử lý"
+    thanh = at.get("progress")[0].proto
+    assert thanh.value == 100
+    assert thanh.text == "Đã xử lý 3/3 ảnh"
+
+
+# G8.06: chỉ ảnh hợp lệ đã qua G8.05 mới được đưa vào pipeline
+def test_g8_06_chi_dua_anh_hop_le_vao_pipeline(mo_app, monkeypatch):
+    """Kiểm tra file sai loại/quá lớn không được đưa cho process_nhieu."""
+    # Danh sách ghi lại các lần gọi pipeline giả
+    cac_lan_goi = []
+
+    # Pipeline giả ghi lại danh sách nhận được và trả bản ghi chắc chắn
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Chuyển danh sách đường dẫn về list và lưu lại
+        ds_duong_dan = list(danh_sach_duong_dan)
+        cac_lan_goi.append(ds_duong_dan)
+        # Khởi tạo kết quả 3 nhóm rỗng
+        ket_qua = {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+        # Tạo bản ghi giả cho từng ảnh nhận được
+        for vi_tri, duong_dan in enumerate(ds_duong_dan, start=1):
+            # Bản ghi giả thuộc nhóm chắc chắn
+            ban_ghi = BanGhi(
+                ten_file=Path(duong_dan).name, trang_thai="chac_chan"
+            )
+            # Thêm vào nhóm chắc chắn
+            ket_qua["chac_chan"].append(ban_ghi)
+            # Gọi callback tiến độ nếu có
+            if callback_tien_do is not None:
+                callback_tien_do(vi_tri, len(ds_duong_dan), ban_ghi)
+        # Trả về kết quả 3 nhóm
+        return ket_qua
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên 1 ảnh hợp lệ cùng 2 file lỗi
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("hop_le.jpg", b"noi-dung-hop-le", "image/jpeg"),
+            ("sai_loai.txt", b"khong-phai-anh", "text/plain"),
+            ("qua_5mb.jpg", b"0" * (DUNG_LUONG_TOI_DA_BYTE + 1), "image/jpeg"),
+        ]
+    )
+    # Chạy lại để lưu tạm đúng một ảnh hợp lệ
+    at.run(timeout=30)
+    assert not at.exception
+    assert len(at.session_state["anh_tam"]) == 1
+    # Ghi lại đường dẫn tạm của ảnh hợp lệ duy nhất
+    ds_tam_hop_le = [at.session_state["anh_tam"][0]["duong_dan_tam"]]
+    # Bấm nút trích xuất và chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    # Pipeline chỉ nhận đúng một đường dẫn của ảnh hợp lệ
+    assert not at.exception
+    assert cac_lan_goi == [ds_tam_hop_le]
+
+
+# G8.06: pipeline ném lỗi bất ngờ thì app báo câu thân thiện, không lưu kết quả
+def test_g8_06_pipeline_loi_bao_than_thien_va_khong_luu_ket_qua(
+    mo_app, monkeypatch
+):
+    """Kiểm tra lỗi pipeline bất ngờ không làm sập app và không lưu kết quả."""
+
+    # Pipeline giả luôn ném lỗi bất ngờ
+    def process_nhieu_loi(*args, **kwargs):
+        # Ném lỗi để kiểm tra nhánh bắt lỗi của app
+        raise RuntimeError("loi gia lap")
+
+    # Gắn pipeline lỗi vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_loi)
+
+    # Mở ứng dụng và tải lên một ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [("anh.jpg", b"noi-dung-anh", "image/jpeg")]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    # App tự bắt lỗi nên không có ngoại lệ lọt ra giao diện
+    assert not at.exception
+    # Không lưu kết quả lỗi vào session_state
+    assert at.session_state["ket_qua"] is None
+    # Hiển thị đúng câu báo lỗi thân thiện, không lộ chi tiết kỹ thuật
+    assert any(
+        "Có lỗi khi xử lý ảnh, hãy thử lại hoặc nhập tay." in str(khoi.value)
+        for khoi in at.error
+    )
+    assert not _co_thong_bao(at, "Đã xử lý xong")
+    # Thanh tiến độ trở về trạng thái ban đầu
+    thanh = at.get("progress")[0].proto
+    assert thanh.value == 0
+    assert thanh.text == "Chưa bắt đầu trích xuất."
+
+
+# G8.07: tách lỗi chất lượng ảnh (chụp lại) với lỗi dữ liệu (kiểm tra và sửa tay)
+def test_g8_07_tach_loi_chat_luong_anh_va_loi_du_lieu(mo_app, monkeypatch):
+    """Kiểm tra câu hướng dẫn đúng nhóm và không lộ mã kỹ thuật/giá trị trường."""
+
+    # Pipeline giả trả về 2 bản ghi: một ảnh xấu và một bản ghi lỗi dữ liệu
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy tên file tạm để app tự đổi lại tên file gốc khi hiển thị
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi ảnh mờ/tối/chói/nhỏ kèm các lý do chất lượng ảnh
+        ban_ghi_anh = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            trang_thai="chua_ro",
+            canh_bao_anh=["mo", "qua_toi", "qua_sang", "qua_nho"],
+            ly_do=[
+                tao_ly_do("L02", None, "Không đọc được giấy tờ trong ảnh"),
+                tao_ly_do("L03", None, "File hỏng, sai định dạng hoặc quá 5 MB"),
+                tao_ly_do("L04", None, "Ảnh hơi mờ, nên kiểm tra kỹ"),
+            ],
+        )
+        # Bản ghi lỗi dữ liệu kèm các lý do thuộc nhóm kiểm tra và sửa tay
+        ban_ghi_du_lieu = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="can_xem_lai",
+            so_cccd="000000000000",
+            ho_ten="Tên Giả 123",
+            ngay_sinh="31/02/2000",
+            ly_do=[
+                tao_ly_do("L05", "so_cccd", "Dòng 'so_cccd' đọc chưa chắc chắn"),
+                tao_ly_do("L06", "so_cccd", "Số CCCD chỉ có 11 chữ số"),
+                tao_ly_do("L07", "ngay_sinh", "Ngày sinh không hợp lệ"),
+                tao_ly_do(
+                    "L08", "so_cccd", "Số CCCD không khớp giới tính hoặc năm sinh"
+                ),
+                tao_ly_do("L09", "ho_ten", "QR và OCR khác nhau ở: ho_ten"),
+                tao_ly_do("L10", "so_cccd", "Trùng số CCCD với ảnh khác"),
+                tao_ly_do("L11", "ho_ten", "Họ tên có ký tự lạ"),
+                tao_ly_do("L12", None, "Dữ liệu nhập tay, cần xác nhận"),
+            ],
+        )
+        # Trả về đúng 3 nhóm với 2 bản ghi
+        return {
+            "chac_chan": [],
+            "can_xem_lai": [ban_ghi_du_lieu],
+            "chua_ro": [ban_ghi_anh],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên hai ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("anh_mo.jpg", b"noi-dung-anh", "image/jpeg"),
+            ("du_lieu.jpg", b"noi-dung-du-lieu", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Có đúng hai khối cảnh báo: một cho ảnh xấu, một cho lỗi dữ liệu
+    assert len(_ds_noi_dung_canh_bao(at)) == 2
+
+    # Nhóm chất lượng ảnh: mọi dòng đều hướng dẫn chụp lại
+    canh_bao_anh = _tim_canh_bao(at, "Ảnh hơi mờ")
+    for cau in (
+        "Ảnh hơi mờ, hãy chụp lại ở nơi đủ sáng.",
+        "Ảnh quá tối, hãy chụp lại ở nơi đủ sáng.",
+        "Ảnh bị chói sáng, hãy chụp lại tránh ánh sáng chiếu trực tiếp.",
+        "Ảnh quá nhỏ, hãy chụp lại gần hơn để thấy rõ thẻ.",
+        "Không đọc được thông tin trên thẻ, hãy chụp lại rõ hơn.",
+        "File ảnh bị hỏng, sai định dạng hoặc quá 5 MB; "
+        "hãy chọn ảnh JPG/PNG khác rồi chụp lại.",
+    ):
+        # Từng câu hướng dẫn chất lượng ảnh phải có trong cảnh báo
+        assert cau in canh_bao_anh
+    # Không lặp câu L04 chung khi đã có câu cảnh báo ảnh cụ thể
+    assert "Ảnh chưa đủ rõ (mờ, tối, chói hoặc quá nhỏ), hãy chụp lại." not in canh_bao_anh
+    # Mọi dòng của nhóm chất lượng ảnh đều dùng từ 'chụp lại'
+    assert all(
+        "chụp lại" in dong for dong in canh_bao_anh.splitlines()
+    )
+
+    # Nhóm lỗi dữ liệu: mọi dòng dùng 'kiểm tra và sửa tay', không bảo chụp lại
+    canh_bao_du_lieu = _tim_canh_bao(at, "Hãy kiểm tra và sửa tay số CCCD")
+    for cau in (
+        "Hãy kiểm tra và sửa tay số CCCD vì chữ đọc chưa chắc chắn.",
+        "Hãy kiểm tra và sửa tay số CCCD.",
+        "Hãy kiểm tra và sửa tay ngày sinh.",
+        "Số CCCD không khớp với giới tính hoặc năm sinh, hãy kiểm tra và sửa tay.",
+        "Hãy kiểm tra và sửa tay họ tên vì QR và OCR khác nhau.",
+        "Số CCCD bị trùng với ảnh khác trong lô, hãy kiểm tra và sửa tay nếu cần.",
+        "Hãy kiểm tra và sửa tay họ tên vì có ký tự lạ.",
+        "Dữ liệu nhập tay chưa được xác nhận, hãy kiểm tra và sửa tay nếu cần.",
+    ):
+        # Từng câu hướng dẫn lỗi dữ liệu phải có trong cảnh báo
+        assert cau in canh_bao_du_lieu
+    assert "chụp lại" not in canh_bao_du_lieu
+    # Mọi dòng của nhóm lỗi dữ liệu đều dùng 'sửa tay'
+    assert all(
+        "sửa tay" in dong for dong in canh_bao_du_lieu.splitlines()
+    )
+
+    # Không hiển thị mã kỹ thuật thô hoặc giá trị trường (chỉ tên trường)
+    tat_ca_canh_bao = " ".join(_ds_noi_dung_canh_bao(at))
+    for ma in (
+        "L02", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10", "L11", "L12"
+    ):
+        # Mã lý do kỹ thuật không được lọt ra câu thân thiện
+        assert ma not in tat_ca_canh_bao
+    for gia_tri in ("000000000000", "Tên Giả 123", "31/02/2000"):
+        # Giá trị trường giả không được hiển thị
+        assert gia_tri not in tat_ca_canh_bao
+    # Tên file gốc (không phải tên file tạm có số thứ tự) được hiển thị
+    assert any(
+        "anh_mo.jpg" in str(khoi.value) and "Chưa rõ" in str(khoi.value)
+        for khoi in at.markdown
+    )
+
+
+# G8.07: ghép đúng tên trường tiếng Việt cho L01/L05/L06/L07/L09/L11 và bỏ trường lạ
+def test_g8_07_ghep_ten_truong_tieng_viet_va_bo_qua_truong_la(mo_app, monkeypatch):
+    """Kiểm tra câu hướng dẫn nêu đúng tên trường, trường lạ thì bỏ phần tên."""
+
+    # Pipeline giả trả về một bản ghi can_xem_lai chứa đủ các mã gắn với trường
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy tên file tạm đầu vào để app đổi lại tên gốc khi hiển thị
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi có cả trường hợp trường hợp lệ lẫn trường lạ
+        ban_ghi = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            trang_thai="can_xem_lai",
+            so_cccd="111111111111",
+            ho_ten="Tên Giả Không Hiện",
+            ly_do=[
+                tao_ly_do("L01", "ho_ten", "Thiếu ho_ten"),
+                tao_ly_do("L05", "so_cccd", "Dòng 'so_cccd' đọc chưa chắc chắn"),
+                tao_ly_do("L06", "so_cccd", "Số CCCD chỉ có 11 chữ số"),
+                tao_ly_do("L07", "ngay_sinh", "Ngày sinh không hợp lệ"),
+                tao_ly_do("L09", "ho_ten", "QR và OCR khác nhau ở: ho_ten"),
+                tao_ly_do("L11", "ho_ten", "Họ tên có ký tự lạ"),
+                tao_ly_do("L06", "truong_la", "Lý do trường lạ"),
+                tao_ly_do("L05", "truong_la", "Lý do trường lạ"),
+                tao_ly_do("L01", "truong_la", "Lý do trường lạ"),
+            ],
+        )
+        # Trả về đúng 3 nhóm với 1 bản ghi
+        return {"chac_chan": [], "can_xem_lai": [ban_ghi], "chua_ro": []}
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên một ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [("ho_so.jpg", b"noi-dung-ho-so", "image/jpeg")]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Lấy cảnh báo chứa câu hướng dẫn đầu tiên
+    canh_bao = _tim_canh_bao(at, "Thiếu họ tên")
+
+    # Các mã gắn trường phải ghép tên trường tiếng Việt có dấu
+    for cau in (
+        "Thiếu họ tên, hãy kiểm tra và nhập tay.",
+        "Hãy kiểm tra và sửa tay số CCCD vì chữ đọc chưa chắc chắn.",
+        "Hãy kiểm tra và sửa tay số CCCD.",
+        "Hãy kiểm tra và sửa tay ngày sinh.",
+        "Hãy kiểm tra và sửa tay họ tên vì QR và OCR khác nhau.",
+        "Hãy kiểm tra và sửa tay họ tên vì có ký tự lạ.",
+        # Trường lạ thì dùng câu dự phòng, bỏ phần tên trường
+        "Thông tin trên thẻ chưa đúng, hãy kiểm tra và sửa tay.",
+        "Có thông tin đọc chưa chắc chắn, hãy kiểm tra và sửa tay.",
+        "Thiếu thông tin bắt buộc, hãy kiểm tra và nhập tay.",
+    ):
+        # Từng câu mong đợi phải xuất hiện trong cảnh báo
+        assert cau in canh_bao
+
+    # Không lộ tên khóa trường lạ, không còn chỗ trống mẫu câu
+    assert "truong_la" not in canh_bao
+    assert "{truong}" not in canh_bao
+    # Tuyệt đối không dùng giá trị trường để ghép câu
+    assert "111111111111" not in canh_bao
+    assert "Tên Giả Không Hiện" not in canh_bao
+
+
+# G8.07: mã lạ dùng thông báo gốc nếu có, bản ghi không lý do vẫn có câu mặc định
+def test_g8_07_ma_la_va_ban_ghi_khong_co_ly_do(mo_app, monkeypatch):
+    """Kiểm tra fallback thân thiện với mã lạ và bản ghi không có lý do."""
+
+    # Pipeline giả trả về một bản ghi mã lạ và một bản ghi chưa rõ không lý do
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy tên file tạm đầu vào
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi có mã lạ nhưng kèm thông báo gốc
+        ban_ghi_ma_la = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L99", None, "Thông báo gốc từ pipeline")],
+        )
+        # Bản ghi chưa rõ không có lý do nào
+        ban_ghi_khong_ly_do = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="chua_ro",
+            ly_do=[],
+        )
+        # Trả về đúng 3 nhóm với 2 bản ghi
+        return {
+            "chac_chan": [],
+            "can_xem_lai": [ban_ghi_ma_la],
+            "chua_ro": [ban_ghi_khong_ly_do],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+
+    # Mở ứng dụng và tải lên hai ảnh hợp lệ giả
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("ma_la.jpg", b"noi-dung-ma-la", "image/jpeg"),
+            ("khong_ly_do.jpg", b"noi-dung-khong-ly-do", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại ứng dụng
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Mã lạ hiển thị thông báo gốc, không lộ mã kỹ thuật
+    canh_bao_ma_la = _tim_canh_bao(at, "Thông báo gốc từ pipeline")
+    assert "L99" not in canh_bao_ma_la
+    # Bản ghi chưa rõ không có lý do vẫn có câu mặc định thân thiện
+    assert _tim_canh_bao(at, "Cần kiểm tra lại kết quả này.")
