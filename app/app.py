@@ -235,7 +235,27 @@ def _xoa_ket_qua_xu_ly():
     st.session_state[KHOA_KET_QUA] = None
 
 
-# Hiển thị tổng kết và thông báo dễ hiểu sau khi xử lý ảnh
+# Hiển thị danh sách cảnh báo thân thiện của một nhóm bản ghi
+def _hien_thi_canh_bao_nhom(ds_ban_ghi, trang_thai, bang_ten_file):
+    """Hiển thị tên file, tên nhóm và các câu hướng dẫn thân thiện của nhóm."""
+    # Duyệt từng bản ghi cần người dùng chú ý
+    for ban_ghi in ds_ban_ghi:
+        # Lấy tên file gốc nếu ánh xạ được, không thì dùng tên file trong bản ghi
+        ten_file = str(getattr(ban_ghi, "ten_file", "") or "?")
+        # Đổi tên file tạm sang tên file gốc để người dùng dễ nhận ra
+        ten_hien_thi = bang_ten_file.get(Path(ten_file).name, ten_file)
+        # Lấy danh sách câu hướng dẫn thân thiện của bản ghi
+        ds_thong_bao = thong_bao_cua_ban_ghi(ban_ghi)
+        # Không có thông báo nào thì bỏ qua
+        if not ds_thong_bao:
+            continue
+        # Hiển thị tên file và nhóm kết quả, sau đó là các câu hướng dẫn
+        st.markdown(f"**{ten_hien_thi}** — {TEN_NHOM.get(trang_thai, trang_thai)}")
+        # Gom các câu hướng dẫn thành danh sách gạch đầu dòng
+        st.warning("\n".join(f"- {thong_bao}" for thong_bao in ds_thong_bao))
+
+
+# Hiển thị tổng kết, thẻ thống kê và thông báo dễ hiểu sau khi xử lý ảnh
 def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
     # Bỏ qua nếu kết quả không đúng kiểu từ điển
     if not isinstance(ket_qua, dict):
@@ -298,21 +318,42 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
         with st.container(key="the_chua_ro"):
             # Hiển thị nhãn nhóm và số lượng bản ghi trong nhóm
             st.metric(TEN_NHOM["chua_ro"], len(ds_chua_ro))
-    # Hiển thị hướng dẫn thân thiện cho các bản ghi cần xem lại / chưa rõ
-    for trang_thai, ds_ban_ghi in (("can_xem_lai", ds_can_xem_lai), ("chua_ro", ds_chua_ro)):
-        # Duyệt từng bản ghi cần người dùng chú ý
-        for ban_ghi in ds_ban_ghi:
-            # Lấy tên file gốc nếu ánh xạ được, không thì dùng tên file trong bản ghi
-            ten_file = str(getattr(ban_ghi, "ten_file", "") or "?")
-            ten_hien_thi = bang_ten_file.get(Path(ten_file).name, ten_file)
-            # Lấy danh sách câu hướng dẫn thân thiện của bản ghi
-            ds_thong_bao = thong_bao_cua_ban_ghi(ban_ghi)
-            # Không có thông báo nào thì bỏ qua
-            if not ds_thong_bao:
-                continue
-            # Hiển thị tên file và nhóm kết quả, sau đó là các câu hướng dẫn
-            st.markdown(f"**{ten_hien_thi}** — {TEN_NHOM.get(trang_thai, trang_thai)}")
-            st.warning("\n".join(f"- {thong_bao}" for thong_bao in ds_thong_bao))
+    # --- G8.09: Tạo 3 tab theo nhóm, tên tab kèm số lượng ---
+    # Mỗi tab lấy số lượng từ danh sách kết quả trong session_state
+    tab_chac_chan, tab_can_xem_lai, tab_chua_ro = st.tabs(
+        [
+            # Tab Chắc chắn kèm số bản ghi
+            f"{TEN_NHOM['chac_chan']} ({len(ds_chac_chan)})",
+            # Tab Cần xem lại kèm số bản ghi
+            f"{TEN_NHOM['can_xem_lai']} ({len(ds_can_xem_lai)})",
+            # Tab Chưa rõ kèm số bản ghi
+            f"{TEN_NHOM['chua_ro']} ({len(ds_chua_ro)})",
+        ]
+    )
+    # Nội dung tab Chắc chắn
+    with tab_chac_chan:
+        # Nhóm rỗng thì báo rõ để người dùng không thấy tab trống
+        if not ds_chac_chan:
+            # Thông báo nhóm chưa có bản ghi nào
+            st.info("Chưa có bản ghi nào trong nhóm này.")
+    # Nội dung tab Cần xem lại
+    with tab_can_xem_lai:
+        # Nhóm rỗng thì báo rõ cho người dùng
+        if not ds_can_xem_lai:
+            # Thông báo nhóm chưa có bản ghi nào
+            st.info("Chưa có bản ghi nào trong nhóm này.")
+        else:
+            # Hiển thị cảnh báo thân thiện của các bản ghi cần xem lại
+            _hien_thi_canh_bao_nhom(ds_can_xem_lai, "can_xem_lai", bang_ten_file)
+    # Nội dung tab Chưa rõ
+    with tab_chua_ro:
+        # Nhóm rỗng thì báo rõ cho người dùng
+        if not ds_chua_ro:
+            # Thông báo nhóm chưa có bản ghi nào
+            st.info("Chưa có bản ghi nào trong nhóm này.")
+        else:
+            # Hiển thị cảnh báo thân thiện của các bản ghi chưa rõ
+            _hien_thi_canh_bao_nhom(ds_chua_ro, "chua_ro", bang_ten_file)
 
 
 # Kiểm tra loại file và dung lượng, trả danh sách lý do bỏ qua (rỗng = hợp lệ)

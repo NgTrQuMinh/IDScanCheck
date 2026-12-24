@@ -1045,3 +1045,115 @@ def test_g8_08_chua_co_ket_qua_khong_hien_the_thong_ke(mo_app):
     assert not at.exception
     # Không có thẻ thống kê nào khi chưa có kết quả
     assert len(at.metric) == 0
+
+
+# G8.09: tạo đúng 3 tab kèm số lượng và đặt cảnh báo vào đúng tab
+def test_g8_09_ba_tab_kem_so_luong_va_canh_bao_dung_tab(mo_app, monkeypatch):
+    """Kiểm tra tên 3 tab lấy từ kết quả và cảnh báo nằm trong tab tương ứng."""
+    # Pipeline giả trả về 3 nhóm với số lượng 1, 2, 1
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm theo đúng thứ tự
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi Chắc chắn không có lý do
+        ban_ghi_chac_chan = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name, trang_thai="chac_chan"
+        )
+        # Hai bản ghi Cần xem lại với lý do dữ liệu
+        ban_ghi_xem_lai_1 = BanGhi(
+            ten_file=Path(ds_duong_dan[1]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+        )
+        # Bản ghi Cần xem lại thứ hai thiếu họ tên
+        ban_ghi_xem_lai_2 = BanGhi(
+            ten_file=Path(ds_duong_dan[2]).name,
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L01", "ho_ten", "Thiếu ho_ten")],
+        )
+        # Một bản ghi Chưa rõ do ảnh mờ
+        ban_ghi_chua_ro = BanGhi(
+            ten_file=Path(ds_duong_dan[3]).name,
+            trang_thai="chua_ro",
+            canh_bao_anh=["mo"],
+            ly_do=[tao_ly_do("L04", None, "Ảnh mờ")],
+        )
+        # Trả về đúng 3 khóa nhóm
+        return {
+            "chac_chan": [ban_ghi_chac_chan],
+            "can_xem_lai": [ban_ghi_xem_lai_1, ban_ghi_xem_lai_2],
+            "chua_ro": [ban_ghi_chua_ro],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 4 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("mot.jpg", b"noi-dung-mot", "image/jpeg"),
+            ("hai.jpg", b"noi-dung-hai", "image/jpeg"),
+            ("ba.jpg", b"noi-dung-ba", "image/jpeg"),
+            ("bon.jpg", b"noi-dung-bon", "image/jpeg"),
+        ]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Phải có đúng 3 tab với nhãn kèm số lượng lấy từ session_state
+    assert len(at.tabs) == 3
+    assert [tab.label for tab in at.tabs] == [
+        "Chắc chắn (1)",
+        "Cần xem lại (2)",
+        "Chưa rõ (1)",
+    ]
+    # Tab Chắc chắn không có cảnh báo nào
+    assert len(at.tabs[0].warning) == 0
+    # Tab Cần xem lại có đúng 2 cảnh báo ứng với 2 bản ghi
+    assert len(at.tabs[1].warning) == 2
+    # Cảnh báo lỗi số CCCD dùng câu kiểm tra và sửa tay
+    noi_dung_canh_bao = [str(cb.value) for cb in at.tabs[1].warning]
+    assert any("kiểm tra và sửa tay số CCCD" in noi_dung for noi_dung in noi_dung_canh_bao)
+    # Cảnh báo thiếu họ tên dùng câu hướng dẫn nhập tay
+    assert any("Thiếu họ tên" in noi_dung for noi_dung in noi_dung_canh_bao)
+    # Tab Chưa rõ có đúng 1 cảnh báo ảnh mờ dùng câu chụp lại
+    assert len(at.tabs[2].warning) == 1
+    assert "chụp lại" in str(at.tabs[2].warning[0].value)
+
+
+# G8.09: nhóm rỗng vẫn có tab kèm số 0 và thông báo không có bản ghi
+def test_g8_09_nhom_rong_van_co_tab_va_thong_bao(mo_app, monkeypatch):
+    """Kiểm tra kết quả rỗng vẫn hiển thị 3 tab ứng với số lượng 0."""
+    # Pipeline giả trả về cả 3 nhóm đều rỗng
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Trả về 3 nhóm rỗng đúng cấu trúc
+        return {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải lên 1 ảnh giả hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [("rong.jpg", b"noi-dung-rong", "image/jpeg")]
+    )
+    at.run(timeout=30)
+    # Bấm nút trích xuất rồi chạy lại giao diện
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Vẫn có 3 tab với số lượng 0
+    assert [tab.label for tab in at.tabs] == [
+        "Chắc chắn (0)",
+        "Cần xem lại (0)",
+        "Chưa rõ (0)",
+    ]
+    # Cả 3 tab đều có thông báo nhóm rỗng
+    for tab in at.tabs:
+        assert any(
+            "Chưa có bản ghi nào" in str(khoi.value) for khoi in tab.info
+        )
