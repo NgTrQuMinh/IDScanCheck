@@ -21,8 +21,14 @@ from config import (
     TEN_NHOM,
 )
 
-# Dùng lại đúng các hàm kiểm tra và phân loại đã có từ G7
-from core.classifier import phat_hien_trung, phan_loai, thu_thap_ly_do
+# Dùng đúng hàm phân loại, thu thập lý do và kiểm tra số CCCD của G7
+from core.classifier import phan_loai, thu_thap_ly_do
+
+# Dùng mẫu LyDo chuẩn của G7 khi cần thêm lý do L10 cho bản ghi
+from core.models import tao_ly_do
+
+# Dùng kiểm tra số CCCD 12 chữ số của G7 để biết nhóm trùng hợp lệ
+from core.validators import kiem_tra_so_cccd
 
 # Hàm xử lý nhiều ảnh của pipeline (mặc định không dùng AI)
 from core.pipeline import process_nhieu
@@ -37,8 +43,22 @@ KHOA_KET_QUA = "ket_qua"
 KHOA_MA_BAN_GHI = "ma_ban_ghi"
 # Khóa đếm phiên bản bảng sửa để làm mới st.data_editor sau mỗi lần lưu
 KHOA_PHIEN_BAN_BANG = "phien_ban_bang"
+# Khóa đếm phiên bản form theo từng mã bản ghi để làm mới ô nhập sau khi lưu
+KHOA_PHIEU_BAN_FORM = "phieu_ban_form"
 # Khóa lưu thông báo sau khi lưu để hiển thị lại sau st.rerun
 KHOA_THONG_BAO_LUU = "thong_bao_luu"
+# Khóa lưu thông báo riêng của tab Cần xem lại sau khi rerun
+KHOA_THONG_BAO_XEM_LAI = "thong_bao_xem_lai"
+# Khóa lưu thông báo riêng của tab Chưa rõ sau khi rerun
+KHOA_THONG_BAO_CHUA_RO = "thong_bao_chua_ro"
+# Khóa lưu mã bản ghi Chưa rõ đang mở khu vực thay ảnh khác
+KHOA_THAY_ANH_DANG_MO = "thay_anh_dang_mo"
+
+# Danh sách 3 nhóm kết quả hợp lệ theo đúng thứ tự hiển thị
+NHOM_HOP_LE = ("chac_chan", "can_xem_lai", "chua_ro")
+
+# Các mã lý do mềm được phép bỏ qua khi người dùng bấm Xác nhận đúng
+MA_LY_DO_MEM = frozenset({"L04", "L05", "L08", "L09", "L10", "L11", "L12"})
 
 # Tên cột khóa và tên file trong bảng sửa nhanh
 COT_MA_BAN_GHI = "Mã bản ghi"
@@ -281,6 +301,10 @@ def _xoa_ket_qua_xu_ly():
     st.session_state[KHOA_MA_BAN_GHI] = {}
     # Xóa thông báo lưu cũ để không hiện nhầm sang kết quả mới
     st.session_state[KHOA_THONG_BAO_LUU] = None
+    # Xóa thông báo và trạng thái mở thay ảnh của các lần trước
+    st.session_state[KHOA_THONG_BAO_XEM_LAI] = None
+    st.session_state[KHOA_THONG_BAO_CHUA_RO] = None
+    st.session_state[KHOA_THAY_ANH_DANG_MO] = None
     # Tăng phiên bản bảng để bảng sửa không giữ dữ liệu cũ
     _tang_phien_ban_bang()
 
@@ -352,6 +376,621 @@ def _dam_bao_ma_ban_ghi(ket_qua, bang_ma=None):
             tap_ma_da_dung.add(ma_moi)
     # Trả về bảng ánh xạ đầy đủ
     return bang_ma_moi
+
+
+# Chuyển một bản ghi sang nhóm mới trong kết quả thuần (không đụng giao diện)
+def _chuyen_nhom_trong_ket_qua(ket_qua, ma_ban_ghi, bang_ma, nhom_moi):
+    """Trả (kết quả mới, đã chuyển hay chưa); giữ nguyên mã và bản ghi khác."""
+    # Chỉ xử lý khi kết quả là từ điển và nhóm đích hợp lệ
+    if not isinstance(ket_qua, dict) or nhom_moi not in NHOM_HOP_LE:
+        # Không đủ điều kiện thì trả nguyên kết quả cũ
+        return ket_qua, False
+    # Chuẩn hóa mã bản ghi cần chuyển
+    ma_can_chuyen = str(ma_ban_ghi or "").strip()
+    # Bảng ánh xạ mã phải là từ điển và mã phải khác rỗng
+    if not ma_can_chuyen or not isinstance(bang_ma, dict):
+        # Thiếu thông tin tra cứu thì không thay đổi gì
+        return ket_qua, False
+    # Tạo bản sao 3 danh sách nhóm để không làm hỏng kết quả cũ khi chưa chắc chắn
+    ket_qua_moi = {
+        nhom: (
+            list(ket_qua.get(nhom))
+            if isinstance(ket_qua.get(nhom), (list, tuple))
+            else []
+        )
+        for nhom in NHOM_HOP_LE
+    }
+    # Biến lưu bản ghi tìm được và nhóm hiện tại của nó
+    ban_ghi_can_chuyen = None
+    nhom_hien_tai = None
+    # Duyệt đủ 3 nhóm để tìm bản ghi theo đúng mã định danh
+    for nhom in NHOM_HOP_LE:
+        # Duyệt từng bản ghi trong nhóm
+        for ban_ghi in ket_qua_moi[nhom]:
+            # So khớp mã theo danh tính đối tượng, không theo tên file hay vị trí
+            if bang_ma.get(id(ban_ghi)) == ma_can_chuyen:
+                # Ghi nhận bản ghi cần chuyển
+                ban_ghi_can_chuyen = ban_ghi
+                # Ghi nhận nhóm hiện tại của bản ghi
+                nhom_hien_tai = nhom
+                # Dừng tìm trong nhóm này
+                break
+        # Đã tìm thấy thì không cần duyệt nhóm tiếp theo
+        if ban_ghi_can_chuyen is not None:
+            # Thoát vòng lặp nhóm
+            break
+    # Không tìm thấy mã thì trả nguyên kết quả cũ, không gây lỗi
+    if ban_ghi_can_chuyen is None:
+        # Báo chưa chuyển
+        return ket_qua, False
+    # Trạng thái hiện tại trên bản ghi có thể đã đúng nhóm đích chưa
+    trang_thai_cu = getattr(ban_ghi_can_chuyen, "trang_thai", None)
+    # Nếu bản ghi đã ở đúng nhóm và đúng trạng thái thì không cần làm gì
+    if nhom_hien_tai == nhom_moi and trang_thai_cu == nhom_moi:
+        # Báo không có thay đổi
+        return ket_qua, False
+    # Gỡ bản ghi khỏi nhóm hiện tại nếu khác nhóm đích
+    if nhom_hien_tai != nhom_moi:
+        # Xóa đúng đối tượng bản ghi khỏi danh sách nhóm cũ
+        ket_qua_moi[nhom_hien_tai].remove(ban_ghi_can_chuyen)
+        # Thêm bản ghi vào cuối nhóm mới, giữ nguyên đối tượng và mã cũ
+        ket_qua_moi[nhom_moi].append(ban_ghi_can_chuyen)
+    # Cập nhật trạng thái trên chính bản ghi đó để các bước sau đọc đúng nhóm
+    ban_ghi_can_chuyen.trang_thai = nhom_moi
+    # Trả kết quả mới cùng cờ đã chuyển
+    return ket_qua_moi, True
+
+
+# Chuyển bản ghi giữa các nhóm và cập nhật giao diện ngay bằng st.rerun
+def chuyen_nhom(ma_ban_ghi, nhom_moi):
+    """Đổi nhóm bản ghi trong session_state rồi gọi st.rerun để thẻ/tab cập nhật."""
+    # Đọc kết quả hiện tại từ session_state để tránh mất dữ liệu khi rerun
+    ket_qua_hien_tai = st.session_state.get(KHOA_KET_QUA)
+    # Đọc bảng ánh xạ mã bản ghi đã cấp trong phiên
+    bang_ma_hien_tai = st.session_state.get(KHOA_MA_BAN_GHI)
+    # Thực hiện chuyển nhóm trên bản sao dữ liệu thuần
+    ket_qua_moi, da_chuyen = _chuyen_nhom_trong_ket_qua(
+        ket_qua_hien_tai, ma_ban_ghi, bang_ma_hien_tai, nhom_moi
+    )
+    # Không tìm thấy hoặc không đổi được thì dừng, không rerun vô ích
+    if not da_chuyen:
+        # Báo không chuyển được để nơi gọi biết
+        return False
+    # Ghi kết quả mới vào session_state trước khi rerun để không mất trạng thái
+    st.session_state[KHOA_KET_QUA] = ket_qua_moi
+    # Tăng phiên bản bảng để bảng sửa Chắc chắn làm mới đúng danh sách
+    _tang_phien_ban_bang()
+    # Yêu cầu Streamlit dựng lại giao diện để thẻ và tên tab cập nhật số lượng
+    st.rerun()
+    # Trả True cho trường hợp hàm rerun được thay bằng hàm giả khi kiểm thử
+    return True
+
+
+# Tạo khóa so sánh danh sách lý do mà không phụ thuộc thứ tự khóa trong dict
+def _khoa_danh_sach_ly_do(ds_ly_do):
+    """Đổi danh sách LyDo thành tuple (ma, truong, thong_bao) để so sánh."""
+    # Danh sách khóa chuẩn hóa
+    ds_khoa = []
+    # Duyệt từng phần tử, chấp nhận cả phần tử lỗi định dạng
+    for ly_do in ds_ly_do or []:
+        # Phần tử chuẩn là dict có đủ 3 khóa
+        if isinstance(ly_do, dict):
+            # Ghi nhận bộ ba nhận diện lý do
+            ds_khoa.append(
+                (ly_do.get("ma"), ly_do.get("truong"), ly_do.get("thong_bao"))
+            )
+        # Phần tử lạ giữ nguyên dạng chuỗi để không làm sập
+        else:
+            # Ghi nhận để so sánh
+            ds_khoa.append((None, None, str(ly_do)))
+    # Trả tuple để so sánh nhanh và ổn định
+    return tuple(ds_khoa)
+
+
+# Cho biết một mã lý do có phải loại cứng không (mã lạ mặc định coi là cứng)
+def _la_ly_do_cung(ma):
+    """Trả True nếu mã lý do là loại cứng; chỉ các mã trong MA_LY_DO_MEM là mềm."""
+    # Mã rỗng hoặc không nhận diện được coi là cứng để an toàn
+    return str(ma or "").strip() not in MA_LY_DO_MEM
+
+
+# Lấy số phiên bản form hiện tại của một mã bản ghi
+def _lay_phieu_ban_form(ma_ban_ghi):
+    """Trả số phiên bản form của bản ghi, mặc định 0 nếu chưa có."""
+    # Đọc bảng phiên bản form trong session_state, phòng thủ nếu hỏng
+    bang_phien_ban = st.session_state.get(KHOA_PHIEU_BAN_FORM)
+    # Chỉ dùng khi là từ điển
+    if not isinstance(bang_phien_ban, dict):
+        # Coi như chưa có phiên bản nào
+        return 0
+    # Ép giá trị về số nguyên, lỗi thì quay về 0
+    try:
+        # Lấy phiên bản theo mã bản ghi
+        return int(bang_phien_ban.get(str(ma_ban_ghi), 0) or 0)
+    # Giá trị hỏng không làm sập giao diện
+    except (TypeError, ValueError):
+        # Dùng phiên bản gốc
+        return 0
+
+
+# Tăng số phiên bản form của một bản ghi để làm mới các ô nhập sau thao tác
+def _tang_phieu_ban_form(ma_ban_ghi):
+    """Cộng thêm 1 vào phiên bản form của đúng mã bản ghi."""
+    # Lấy bảng phiên bản hiện tại, nếu chưa có thì tạo từ điển mới
+    bang_phien_ban = st.session_state.get(KHOA_PHIEU_BAN_FORM)
+    # Nếu giá trị không phải từ điển thì thay bằng từ điển rỗng
+    if not isinstance(bang_phien_ban, dict):
+        # Tạo từ điển mới
+        bang_phien_ban = {}
+    # Đọc phiên bản hiện tại của bản ghi này
+    phien_ban_hien_tai = _lay_phieu_ban_form(ma_ban_ghi)
+    # Ghi phiên bản mới tăng thêm 1
+    bang_phien_ban[str(ma_ban_ghi)] = phien_ban_hien_tai + 1
+    # Lưu lại vào session_state để lần rerun sau dùng đúng khóa widget mới
+    st.session_state[KHOA_PHIEU_BAN_FORM] = bang_phien_ban
+
+
+# Tìm đường dẫn ảnh gốc trong danh sách ảnh tạm theo tên file của bản ghi
+def _tim_duong_dan_anh(ban_ghi, ds_anh_tam):
+    """Trả đường dẫn ảnh còn tồn tại của bản ghi, hoặc None nếu không tìm thấy."""
+    # Lấy tên file đang lưu trên bản ghi (thường là tên file tạm)
+    ten_file = getattr(ban_ghi, "ten_file", None)
+    # Không có tên file thì không tìm được ảnh
+    if not ten_file:
+        # Trả None an toàn
+        return None
+    # Tách phần tên file cuối cùng để so khớp
+    ten_can_tim = Path(str(ten_file)).name
+    # Duyệt danh sách ảnh tạm của phiên
+    for muc in ds_anh_tam or []:
+        # Bỏ qua mục không đúng cấu trúc
+        if not isinstance(muc, dict):
+            # Sang mục kế tiếp
+            continue
+        # Lấy đường dẫn file tạm
+        duong_dan_tam = muc.get("duong_dan_tam")
+        # Bỏ qua mục thiếu đường dẫn
+        if not duong_dan_tam:
+            # Sang mục kế tiếp
+            continue
+        # So tên file tạm với tên file trên bản ghi
+        if Path(str(duong_dan_tam)).name == ten_can_tim:
+            # Đường dẫn phải còn tồn tại trên đĩa mới hiển thị được
+            if Path(str(duong_dan_tam)).is_file():
+                # Trả đường dẫn ảnh gốc
+                return str(duong_dan_tam)
+            # File đã mất thì dừng tìm
+            return None
+    # Không tìm thấy ảnh tương ứng
+    return None
+
+
+# Xác định các trường đang bị nghi ngờ để tô vàng trên form
+def _cac_truong_can_to_vang(ban_ghi):
+    """Trả tập tên trường có lý do nghi ngờ gắn với trường đó."""
+    # Tập tên trường cần tô vàng
+    tap_truong = set()
+    # Duyệt từng lý do của bản ghi
+    for ly_do in getattr(ban_ghi, "ly_do", None) or []:
+        # Bỏ qua phần tử không đúng cấu trúc
+        if not isinstance(ly_do, dict):
+            # Sang lý do kế tiếp
+            continue
+        # Lấy tên trường liên quan
+        truong = ly_do.get("truong")
+        # Chỉ nhận trường thuộc 8 trường dữ liệu CCCD
+        if truong in COT_DU_LIEU_BANG:
+            # Ghi nhận trường cần tô vàng
+            tap_truong.add(truong)
+    # Trả tập trường cần tô vàng
+    return tap_truong
+
+
+# Áp dụng giá trị từ form vào bản ghi, trả về tập trường thực sự thay đổi
+def _ap_dung_gia_tri_form(ban_ghi, gia_tri_form):
+    """Cập nhật các trường dữ liệu từ dict form; trả tập trường đã đổi."""
+    # Tập tên trường có thay đổi
+    tap_truong_doi = set()
+    # Chỉ duyệt khi giá trị form là từ điển
+    if not isinstance(gia_tri_form, dict):
+        # Không có gì để áp dụng
+        return tap_truong_doi
+    # Duyệt đủ 8 trường dữ liệu CCCD
+    for truong in COT_DU_LIEU_BANG:
+        # Bỏ qua trường không có trên form
+        if truong not in gia_tri_form:
+            # Sang trường kế tiếp
+            continue
+        # Chuẩn hóa giá trị người dùng nhập, ô trống thành None
+        gia_tri_moi = _chuan_hoa_gia_tri_bang(gia_tri_form.get(truong))
+        # Chuẩn hóa giá trị cũ để so sánh công bằng
+        gia_tri_cu = _chuan_hoa_gia_tri_bang(getattr(ban_ghi, truong, None))
+        # Không đổi thì giữ nguyên giá trị cũ
+        if gia_tri_moi == gia_tri_cu:
+            # Sang trường kế tiếp
+            continue
+        # Ghi giá trị mới vào bản ghi
+        setattr(ban_ghi, truong, gia_tri_moi)
+        # Ghi nhận trường này đã đổi
+        tap_truong_doi.add(truong)
+    # Trả tập trường đã đổi
+    return tap_truong_doi
+
+
+# Đồng bộ lý do L10 trên toàn lô mà không đụng bản ghi đã xác nhận
+def _dong_bo_l10(ket_qua, ds_ban_ghi_vua_kiem_tra=None, ds_id_doi_so_cccd=None):
+    """Cập nhật L10 cho bản ghi chưa xác nhận; trả tập id bản ghi bị ảnh hưởng."""
+    # Không có kết quả hợp lệ thì không có gì để đồng bộ
+    if not isinstance(ket_qua, dict):
+        # Trả tập rỗng
+        return set()
+    # Gom toàn bộ bản ghi của cả 3 nhóm theo thứ tự cố định
+    tat_ca_ban_ghi = []
+    # Duyệt từng nhóm hợp lệ
+    for nhom in NHOM_HOP_LE:
+        # Lấy danh sách bản ghi của nhóm
+        ds_nhom = ket_qua.get(nhom)
+        # Chỉ gom khi là list/tuple
+        if isinstance(ds_nhom, (list, tuple)):
+            # Nối vào danh sách chung
+            tat_ca_ban_ghi.extend(ds_nhom)
+    # Tập id các bản ghi vừa được kiểm tra lại
+    tap_vua_kiem_tra = {
+        id(ban_ghi)
+        for ban_ghi in (ds_ban_ghi_vua_kiem_tra or [])
+        if ban_ghi is not None
+    }
+    # Tập id bản ghi vừa đổi số CCCD (kể cả bản ghi đã xác nhận cũng được cập nhật)
+    try:
+        # Đổi sang set để tra cứu nhanh
+        tap_doi_so_cccd = {int(ma) for ma in (ds_id_doi_so_cccd or [])}
+    # Giá trị lạ thì coi như không có
+    except (TypeError, ValueError):
+        # Tập rỗng an toàn
+        tap_doi_so_cccd = set()
+    # Gom các bản ghi theo số CCCD hợp lệ 12 chữ số để phát hiện trùng
+    nhom_theo_so_cccd = {}
+    # Duyệt từng bản ghi trong toàn lô
+    for ban_ghi in tat_ca_ban_ghi:
+        # Lấy số CCCD của bản ghi
+        so_cccd = getattr(ban_ghi, "so_cccd", None)
+        # Chỉ xét khi số CCCD là chuỗi
+        if not isinstance(so_cccd, str):
+            # Bỏ qua None hoặc sai kiểu
+            continue
+        # Bỏ khoảng trắng hai đầu trước khi kiểm tra
+        so_sach = so_cccd.strip()
+        # Bỏ qua số rỗng hoặc không đủ 12 chữ số
+        if not so_sach or kiem_tra_so_cccd(so_sach) != []:
+            # Không đưa vào nhóm trùng
+            continue
+        # Thêm bản ghi vào nhóm của số CCCD này
+        nhom_theo_so_cccd.setdefault(so_sach, []).append(ban_ghi)
+    # Tập id các bản ghi cần phân loại lại
+    tap_anh_huong = set(tap_vua_kiem_tra)
+    # Duyệt từng bản ghi để cập nhật đúng lý do L10
+    for ban_ghi in tat_ca_ban_ghi:
+        # Bản ghi đã xác nhận thì không đụng, trừ khi chính nó vừa đổi số CCCD
+        da_xac_nhan = bool(getattr(ban_ghi, "da_xac_nhan", False))
+        # Chỉ bỏ qua bản ghi đã xác nhận không nằm trong tập đổi số CCCD
+        if da_xac_nhan and id(ban_ghi) not in tap_doi_so_cccd:
+            # Giữ nguyên lý do và nhóm của bản ghi đã xác nhận
+            continue
+        # Chuẩn hóa danh sách lý do hiện có
+        ds_ly_do = getattr(ban_ghi, "ly_do", None)
+        # Nếu ly_do hỏng thì coi như rỗng
+        if not isinstance(ds_ly_do, list):
+            # Danh sách rỗng an toàn
+            ds_ly_do = []
+        # Tách lý do khác L10 và lý do L10 cũ
+        ly_do_khac = []
+        # Danh sách L10 cũ để so sánh
+        ly_do_l10_cu = []
+        # Duyệt từng lý do
+        for ly_do in ds_ly_do:
+            # Lý do L10 chuẩn là dict có mã L10
+            if isinstance(ly_do, dict) and ly_do.get("ma") == "L10":
+                # Ghi vào danh sách L10 cũ
+                ly_do_l10_cu.append(ly_do)
+            # Các lý do khác giữ nguyên
+            else:
+                # Ghi vào danh sách giữ nguyên
+                ly_do_khac.append(ly_do)
+        # Danh sách L10 mới sẽ gắn cho bản ghi này
+        ly_do_l10_moi = []
+        # Lấy số CCCD đã chuẩn hóa để tra nhóm trùng
+        so_cccd = getattr(ban_ghi, "so_cccd", None)
+        # Chỉ tra nhóm khi số CCCD là chuỗi hợp lệ
+        if isinstance(so_cccd, str):
+            # Lấy các bản ghi khác cùng số CCCD hợp lệ
+            ds_cung_nhom = nhom_theo_so_cccd.get(so_cccd.strip(), [])
+        # Không phải chuỗi thì không có nhóm trùng
+        else:
+            # Danh sách rỗng
+            ds_cung_nhom = []
+        # Có từ 2 bản ghi cùng số CCCD mới sinh L10
+        if len(ds_cung_nhom) >= 2:
+            # Duyệt từng bản ghi khác trong cùng nhóm
+            for ban_ghi_khac in ds_cung_nhom:
+                # Bỏ qua chính bản ghi hiện tại
+                if ban_ghi_khac is ban_ghi:
+                    # Sang bản ghi khác
+                    continue
+                # Lấy tên file của bản ghi trùng để đưa vào thông báo
+                ten_file_khac = getattr(ban_ghi_khac, "ten_file", None) or "?"
+                # Tạo lý do L10 đúng mẫu của G7
+                ly_do_l10_moi.append(
+                    tao_ly_do(
+                        "L10",
+                        "so_cccd",
+                        f"Trùng số CCCD với ảnh {ten_file_khac}",
+                    )
+                )
+        # Chỉ thay đổi khi danh sách L10 mới khác L10 cũ
+        if _khoa_danh_sach_ly_do(ly_do_l10_cu) != _khoa_danh_sach_ly_do(
+            ly_do_l10_moi
+        ):
+            # Ghép lý do khác với L10 mới, không đụng lý do khác
+            ban_ghi.ly_do = ly_do_khac + ly_do_l10_moi
+            # Ghi nhận bản ghi bị ảnh hưởng để phân loại lại
+            tap_anh_huong.add(id(ban_ghi))
+    # Trả tập id bản ghi cần phân loại lại
+    return tap_anh_huong
+
+
+# Phân loại lại đúng các bản ghi bị ảnh hưởng và gom lại 3 nhóm
+def _phan_loai_va_gom_nhom(ket_qua, tap_anh_huong, cau_hinh=None):
+    """Chạy phan_loai cho bản ghi bị ảnh hưởng rồi trả kết quả 3 nhóm mới."""
+    # Không có kết quả hợp lệ thì trả nguyên trạng
+    if not isinstance(ket_qua, dict):
+        # Trả nguyên dữ liệu đầu vào
+        return ket_qua
+    # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Chuẩn hóa tập id cần phân loại lại
+    try:
+        # Dùng set để tra cứu nhanh
+        tap_can_phan_loai = {int(ma) for ma in (tap_anh_huong or [])}
+    # Giá trị lạ thì coi như rỗng
+    except (TypeError, ValueError):
+        # Tập rỗng an toàn
+        tap_can_phan_loai = set()
+    # Tạo kết quả mới với 3 danh sách rỗng
+    ket_qua_moi = {nhom: [] for nhom in NHOM_HOP_LE}
+    # Duyệt từng nhóm theo thứ tự cố định
+    for nhom in NHOM_HOP_LE:
+        # Lấy danh sách bản ghi của nhóm cũ
+        ds_nhom = ket_qua.get(nhom)
+        # Chỉ duyệt khi là list/tuple
+        if not isinstance(ds_nhom, (list, tuple)):
+            # Sang nhóm kế tiếp
+            continue
+        # Duyệt từng bản ghi của nhóm
+        for ban_ghi in ds_nhom:
+            # Bản ghi nằm trong tập ảnh hưởng thì phân loại lại theo G7
+            if id(ban_ghi) in tap_can_phan_loai:
+                # Cập nhật và lấy trạng thái mới
+                trang_thai_moi = phan_loai(ban_ghi, cau_hinh=cau_hinh_dung)
+                # Trạng thái lạ quy về chua_ro để không làm mất bản ghi
+                if trang_thai_moi not in NHOM_HOP_LE:
+                    # Gán nhóm an toàn
+                    trang_thai_moi = "chua_ro"
+                    # Ghi lại trạng thái trên bản ghi
+                    ban_ghi.trang_thai = trang_thai_moi
+                # Thêm bản ghi vào nhóm mới tương ứng
+                ket_qua_moi[trang_thai_moi].append(ban_ghi)
+            # Bản ghi không bị ảnh hưởng giữ nguyên nhóm cũ
+            else:
+                # Thêm vào đúng nhóm cũ
+                ket_qua_moi[nhom].append(ban_ghi)
+    # Trả kết quả mới
+    return ket_qua_moi
+
+
+# Kiểm tra lại danh sách bản ghi vừa sửa rồi đồng bộ L10 đúng phạm vi
+def _kiem_tra_lai_cac_ban_ghi(
+    ket_qua, ds_ban_ghi_vua_kiem_tra, ds_id_doi_so_cccd=None, cau_hinh=None
+):
+    """Xóa lý do cũ, chạy lại G7 cho bản ghi vừa sửa và cập nhật kết quả."""
+    # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Danh sách bản ghi hợp lệ cần kiểm tra lại
+    ds_can_kiem_tra = [
+        ban_ghi
+        for ban_ghi in (ds_ban_ghi_vua_kiem_tra or [])
+        if ban_ghi is not None
+    ]
+    # Duyệt từng bản ghi vừa sửa
+    for ban_ghi in ds_can_kiem_tra:
+        # Xóa toàn bộ lý do cũ để kiểm tra lại từ đầu
+        ban_ghi.ly_do = []
+        # Thu thập lại lý do L01, L04... L12 bằng đúng hàm G7
+        thu_thap_ly_do(ban_ghi, cau_hinh=cau_hinh_dung)
+    # Đồng bộ L10 trên toàn lô nhưng chỉ cập nhật bản ghi được phép
+    tap_anh_huong = _dong_bo_l10(
+        ket_qua, ds_can_kiem_tra, ds_id_doi_so_cccd
+    )
+    # Thêm chính các bản ghi vừa sửa vào tập phân loại lại
+    tap_anh_huong.update(id(ban_ghi) for ban_ghi in ds_can_kiem_tra)
+    # Phân loại lại và gom nhóm
+    return _phan_loai_va_gom_nhom(ket_qua, tap_anh_huong, cau_hinh_dung)
+
+
+# Xác nhận đúng một bản ghi Cần xem lại theo quy tắc mục 8
+def _xac_nhan_dung_trong_ket_qua(
+    ket_qua,
+    ban_ghi,
+    ds_id_doi_so_cccd=None,
+    cau_hinh=None,
+    gia_tri_form=None,
+):
+    """Chạy lại kiểm tra; chỉ đặt da_xac_nhan khi không còn lý do cứng."""
+    # Dùng cấu hình hợp lệ
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Chuẩn hóa danh sách id bản ghi vừa đổi số CCCD
+    try:
+        # Sao chép để không làm đổi tham số của nơi gọi
+        ds_id_doi_so_cccd_dung = {
+            int(ma) for ma in (ds_id_doi_so_cccd or [])
+        }
+    # Giá trị lạ thì coi như chưa có
+    except (TypeError, ValueError):
+        # Tập rỗng an toàn
+        ds_id_doi_so_cccd_dung = set()
+    # Áp dụng dữ liệu người dùng đang thấy trên form trước khi kiểm tra
+    if isinstance(gia_tri_form, dict):
+        # Ghi các trường thực sự đổi vào bản ghi
+        tap_truong_doi = _ap_dung_gia_tri_form(ban_ghi, gia_tri_form)
+        # Có chỉnh dữ liệu thì coi như dữ liệu nhập tay mới
+        if tap_truong_doi:
+            # Đánh dấu dữ liệu do người dùng nhập/sửa
+            ban_ghi.nhap_tay = True
+            # Chưa xác nhận để lần kiểm tra này tự sinh L12 nếu cần
+            ban_ghi.da_xac_nhan = False
+            # Đổi số CCCD thì bản ghi này cũng phải được cập nhật L10
+            if "so_cccd" in tap_truong_doi:
+                # Thêm id bản ghi vào tập đổi số CCCD
+                ds_id_doi_so_cccd_dung.add(id(ban_ghi))
+    # Xóa lý do cũ và chạy lại kiểm tra cho đúng bản ghi này
+    ban_ghi.ly_do = []
+    # Thu thập lý do hiện tại bằng đúng hàm G7
+    thu_thap_ly_do(ban_ghi, cau_hinh=cau_hinh_dung)
+    # Đồng bộ L10 toàn lô đúng phạm vi trước khi xét cứng/mềm
+    tap_anh_huong = _dong_bo_l10(
+        ket_qua, [ban_ghi], ds_id_doi_so_cccd_dung
+    )
+    # Kiểm tra bản ghi còn lý do cứng hay không
+    co_ly_do_cung = any(
+        # Phần tử lạ coi như cứng để an toàn
+        (not isinstance(ly_do, dict)) or _la_ly_do_cung(ly_do.get("ma"))
+        # Duyệt danh sách lý do hiện tại
+        for ly_do in (ban_ghi.ly_do or [])
+    )
+    # Chỉ còn lý do mềm thì xác nhận và xóa toàn bộ lý do mềm
+    if not co_ly_do_cung:
+        # Đánh dấu người dùng đã xác nhận đúng
+        ban_ghi.da_xac_nhan = True
+        # Xóa các lý do mềm để bản ghi đủ điều kiện lên Chắc chắn
+        ban_ghi.ly_do = []
+    # Còn lý do cứng thì giữ trạng thái chưa xác nhận và giữ lý do để hiển thị
+    else:
+        # Không cho lên Chắc chắn khi còn lỗi cứng
+        ban_ghi.da_xac_nhan = False
+    # Luôn phân loại lại bản ghi vừa xác nhận
+    tap_anh_huong.add(id(ban_ghi))
+    # Phân loại lại các bản ghi bị ảnh hưởng và gom nhóm
+    ket_qua_moi = _phan_loai_va_gom_nhom(ket_qua, tap_anh_huong, cau_hinh_dung)
+    # Trả kết quả mới và cờ xác nhận thành công
+    return ket_qua_moi, not co_ly_do_cung
+
+
+# Áp dụng dữ liệu form Cần xem lại rồi kiểm tra lại, trả (kết quả, có đổi không)
+def _ap_dung_form_can_xem_lai(ket_qua, ban_ghi, gia_tri_form, cau_hinh=None):
+    """Lưu các trường người dùng sửa; chỉ kiểm tra lại khi thật sự có đổi."""
+    # Dùng cấu hình hợp lệ
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Áp dụng giá trị form vào bản ghi và lấy tập trường đã đổi
+    tap_truong_doi = _ap_dung_gia_tri_form(ban_ghi, gia_tri_form)
+    # Không đổi ô nào thì trả nguyên kết quả, không chạy lại kiểm tra
+    if not tap_truong_doi:
+        # Trả kết quả cũ và báo không có thay đổi
+        return ket_qua, False
+    # Dữ liệu đã sửa tay nên đánh dấu nhập tay
+    ban_ghi.nhap_tay = True
+    # Dữ liệu sửa tay chưa được người dùng xác nhận
+    ban_ghi.da_xac_nhan = False
+    # Chỉ bản ghi vừa đổi số CCCD mới bắt buộc cập nhật L10
+    ds_id_doi_so_cccd = [id(ban_ghi)] if "so_cccd" in tap_truong_doi else []
+    # Chạy lại kiểm tra, đồng bộ L10 và phân loại lại đúng bản ghi này
+    ket_qua_moi = _kiem_tra_lai_cac_ban_ghi(
+        ket_qua, [ban_ghi], ds_id_doi_so_cccd, cau_hinh_dung
+    )
+    # Trả kết quả mới và báo có thay đổi
+    return ket_qua_moi, True
+
+
+# Nhập tay dữ liệu cho bản ghi Chưa rõ rồi chạy lại kiểm tra
+def _nhap_tay_ban_ghi_chua_ro(ket_qua, ban_ghi, gia_tri_form, cau_hinh=None):
+    """Đặt dữ liệu nhập tay, kiểm tra lại; không bao giờ lên thẳng Chắc chắn."""
+    # Dùng cấu hình hợp lệ
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Ghi lại số CCCD cũ để biết bản ghi có đổi số CCCD hay không
+    so_cccd_cu = _chuan_hoa_gia_tri_bang(getattr(ban_ghi, "so_cccd", None))
+    # Áp dụng các trường người dùng nhập vào bản ghi
+    tap_truong_doi = _ap_dung_gia_tri_form(ban_ghi, gia_tri_form or {})
+    # Dữ liệu nhập từ người dùng nên ghi nguồn tay
+    ban_ghi.nguon = "tay"
+    # Đánh dấu là dữ liệu nhập tay
+    ban_ghi.nhap_tay = True
+    # Dữ liệu nhập tay chưa được xác nhận nên luôn sinh L12 (mềm)
+    ban_ghi.da_xac_nhan = False
+    # Kiểm tra số CCCD có đổi so với trước hay không
+    so_cccd_moi = _chuan_hoa_gia_tri_bang(getattr(ban_ghi, "so_cccd", None))
+    # Đổi số CCCD thì bản ghi này cũng được cập nhật L10
+    ds_id_doi_so_cccd = (
+        [id(ban_ghi)] if so_cccd_cu != so_cccd_moi or "so_cccd" in tap_truong_doi else []
+    )
+    # Xóa lý do cũ (L02/L03...), chạy lại thu_thap_ly_do và phân loại theo G7
+    return _kiem_tra_lai_cac_ban_ghi(
+        ket_qua, [ban_ghi], ds_id_doi_so_cccd, cau_hinh_dung
+    )
+
+
+# Thay một bản ghi cũ bằng bản ghi mới rồi đồng bộ L10, phân loại lại
+def _thay_ban_ghi_trong_ket_qua(ket_qua, ban_ghi_cu, ban_ghi_moi, cau_hinh=None):
+    """Trả (kết quả mới, đã thay hay chưa); bản ghi mới vào đúng nhóm của nó."""
+    # Không đủ dữ liệu thì trả nguyên trạng
+    if not isinstance(ket_qua, dict) or ban_ghi_cu is None or ban_ghi_moi is None:
+        # Báo chưa thay
+        return ket_qua, False
+    # Dùng cấu hình hợp lệ
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Tạo kết quả tạm bỏ bản ghi cũ, giữ nguyên mọi bản ghi khác
+    ket_qua_tam = {nhom: [] for nhom in NHOM_HOP_LE}
+    # Cờ cho biết có tìm thấy bản ghi cũ không
+    da_tim_thay = False
+    # Duyệt đủ 3 nhóm theo thứ tự cố định
+    for nhom in NHOM_HOP_LE:
+        # Lấy danh sách bản ghi của nhóm
+        ds_nhom = ket_qua.get(nhom)
+        # Bỏ qua nếu không phải list/tuple
+        if not isinstance(ds_nhom, (list, tuple)):
+            # Sang nhóm kế tiếp
+            continue
+        # Duyệt từng bản ghi
+        for ban_ghi in ds_nhom:
+            # Gặp bản ghi cũ thì bỏ ra khỏi nhóm
+            if ban_ghi is ban_ghi_cu:
+                # Ghi nhận đã tìm thấy
+                da_tim_thay = True
+                # Không thêm vào kết quả tạm
+                continue
+            # Bản ghi khác giữ nguyên
+            ket_qua_tam[nhom].append(ban_ghi)
+    # Không tìm thấy bản ghi cũ thì không thay để tránh làm sai dữ liệu
+    if not da_tim_thay:
+        # Trả nguyên kết quả cũ
+        return ket_qua, False
+    # Lấy nhóm hiện tại của bản ghi mới theo kết quả pipeline
+    nhom_moi = getattr(ban_ghi_moi, "trang_thai", None)
+    # Trạng thái lạ quy về Chưa rõ cho an toàn
+    if nhom_moi not in NHOM_HOP_LE:
+        # Gán nhóm an toàn
+        nhom_moi = "chua_ro"
+        # Cập nhật lại trạng thái trên bản ghi mới
+        ban_ghi_moi.trang_thai = nhom_moi
+    # Thêm bản ghi mới vào nhóm của nó
+    ket_qua_tam[nhom_moi].append(ban_ghi_moi)
+    # Đồng bộ L10 toàn lô với bản ghi mới và không đụng bản ghi đã xác nhận khác
+    tap_anh_huong = _dong_bo_l10(
+        ket_qua_tam, [ban_ghi_moi], [id(ban_ghi_moi)]
+    )
+    # Luôn phân loại lại bản ghi mới
+    tap_anh_huong.add(id(ban_ghi_moi))
+    # Phân loại lại các bản ghi bị ảnh hưởng và gom nhóm
+    ket_qua_moi = _phan_loai_va_gom_nhom(ket_qua_tam, tap_anh_huong, cau_hinh_dung)
+    # Trả kết quả mới và báo đã thay
+    return ket_qua_moi, True
 
 
 # Đổi giá trị trường thành chuỗi để đưa vào bảng sửa
@@ -464,6 +1103,8 @@ def _ap_dung_sua_bang_chac_chan(ket_qua, bang_da_sua, bang_ma, cau_hinh=None):
             ban_ghi_theo_ma[ma_ban_ghi] = ban_ghi
     # Danh sách bản ghi thực sự có thay đổi dữ liệu
     ds_da_sua = []
+    # Tập id bản ghi vừa đổi số CCCD để đồng bộ L10 đúng phạm vi
+    ds_id_doi_so_cccd = set()
     # Tập mã đã xử lý để tránh một bản ghi bị áp dụng hai lần
     da_xu_ly = set()
     # Duyệt từng dòng của bảng đã sửa; thứ tự dòng không ảnh hưởng
@@ -502,6 +1143,10 @@ def _ap_dung_sua_bang_chac_chan(ket_qua, bang_da_sua, bang_ma, cau_hinh=None):
             setattr(ban_ghi, truong, gia_tri_moi)
             # Ghi nhận bản ghi có thay đổi
             co_thay_doi = True
+            # Đổi số CCCD thì ghi nhớ để cập nhật L10 cho chính bản ghi này
+            if truong == "so_cccd":
+                # Lưu id bản ghi vừa đổi so_cccd
+                ds_id_doi_so_cccd.add(id(ban_ghi))
         # Bản ghi không đổi ô nào thì giữ nguyên trạng thái cũ
         if not co_thay_doi:
             # Sang dòng kế tiếp
@@ -520,62 +1165,835 @@ def _ap_dung_sua_bang_chac_chan(ket_qua, bang_da_sua, bang_ma, cau_hinh=None):
         return ket_qua, 0
     # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
     cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
-    # Chạy lại kiểm tra dữ liệu bằng đúng hàm G7 cho từng bản ghi đã sửa
-    for ban_ghi in ds_da_sua:
-        # Gắn lại các lý do như L01, L06, L07, L08, L11, L12... theo dữ liệu mới
-        thu_thap_ly_do(ban_ghi, cau_hinh=cau_hinh_dung)
-    # Gom toàn bộ bản ghi của cả lô để kiểm tra trùng số CCCD (L10)
-    tat_ca_ban_ghi = []
-    # Duyệt đủ 3 nhóm theo thứ tự cố định
-    for nhom in ("chac_chan", "can_xem_lai", "chua_ro"):
-        # Lấy danh sách bản ghi của nhóm
-        ds_ban_ghi = ket_qua.get(nhom)
-        # Chỉ gom khi giá trị là list/tuple
-        if isinstance(ds_ban_ghi, (list, tuple)):
-            # Nối các bản ghi vào danh sách chung
-            tat_ca_ban_ghi.extend(ds_ban_ghi)
-    # Chạy lại phát hiện trùng số CCCD trên toàn lô bằng đúng hàm G7
-    phat_hien_trung(tat_ca_ban_ghi)
-    # Phân loại lại từng bản ghi bằng đúng hàm G7
-    for ban_ghi in tat_ca_ban_ghi:
-        # Cập nhật trang_thai theo bộ lý do hiện tại
-        phan_loai(ban_ghi, cau_hinh=cau_hinh_dung)
-    # Tạo từ điển kết quả mới đủ 3 khóa nhóm
-    ket_qua_moi = {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
-    # Gom lại từng bản ghi vào đúng nhóm theo trang_thai mới
-    for ban_ghi in tat_ca_ban_ghi:
-        # Lấy trạng thái vừa phân loại
-        trang_thai = getattr(ban_ghi, "trang_thai", None)
-        # Trạng thái lạ thì quy về chưa rõ để không làm mất bản ghi
-        if trang_thai not in ket_qua_moi:
-            # Gán nhóm an toàn
-            trang_thai = "chua_ro"
-            # Cập nhật lại trạng thái trên bản ghi
-            ban_ghi.trang_thai = trang_thai
-        # Thêm bản ghi vào đúng nhóm mới
-        ket_qua_moi[trang_thai].append(ban_ghi)
+    # Kiểm tra lại đúng các bản ghi vừa sửa; đồng bộ L10 mà không đụng bản ghi đã xác nhận
+    ket_qua_moi = _kiem_tra_lai_cac_ban_ghi(
+        ket_qua, ds_da_sua, ds_id_doi_so_cccd, cau_hinh_dung
+    )
     # Trả về kết quả mới và số bản ghi đã sửa
     return ket_qua_moi, len(ds_da_sua)
 
 
-# Hiển thị danh sách cảnh báo thân thiện của một nhóm bản ghi
-def _hien_thi_canh_bao_nhom(ds_ban_ghi, trang_thai, bang_ten_file):
-    """Hiển thị tên file, tên nhóm và các câu hướng dẫn thân thiện của nhóm."""
-    # Duyệt từng bản ghi cần người dùng chú ý
-    for ban_ghi in ds_ban_ghi:
-        # Lấy tên file gốc nếu ánh xạ được, không thì dùng tên file trong bản ghi
-        ten_file = str(getattr(ban_ghi, "ten_file", "") or "?")
-        # Đổi tên file tạm sang tên file gốc để người dùng dễ nhận ra
-        ten_hien_thi = bang_ten_file.get(Path(ten_file).name, ten_file)
-        # Lấy danh sách câu hướng dẫn thân thiện của bản ghi
-        ds_thong_bao = thong_bao_cua_ban_ghi(ban_ghi)
-        # Không có thông báo nào thì bỏ qua
-        if not ds_thong_bao:
+# Đổi một chuỗi thành khóa an toàn cho key widget và class CSS
+def _khoa_an_toan(chuoi):
+    """Giữ chữ, số và dấu gạch dưới; ký tự khác đổi thành gạch dưới."""
+    # Duyệt từng ký tự của chuỗi đầu vào
+    return "".join(
+        # Giữ ký tự chữ/số hoặc gạch dưới, còn lại thay bằng gạch dưới
+        ky_tu if (ky_tu.isalnum() or ky_tu == "_") else "_"
+        # Ép giá trị về chuỗi để không lỗi với None
+        for ky_tu in str(chuoi or "")
+    )
+
+
+# Lưu thông báo của riêng từng tab để hiển thị sau khi st.rerun
+def _dat_thong_bao_tab(khoa, noi_dung, loai="success"):
+    """Lưu dict thông báo vào session_state theo khóa của tab."""
+    # Chỉ lưu khi có nội dung để không hiện thông báo rỗng
+    if noi_dung:
+        # Lưu đủ loại và nội dung để tab tự chọn st.success/st.warning...
+        st.session_state[khoa] = {
+            "loai": str(loai or "info"),
+            "noi_dung": str(noi_dung),
+        }
+
+
+# Hiển thị rồi xóa thông báo một lần của tab tương ứng
+def _hien_thi_thong_bao_tab(khoa):
+    """Lấy thông báo đã lưu, hiển thị đúng loại rồi xóa khỏi session_state."""
+    # Lấy và xóa thông báo để không hiện lặp ở lần rerun sau
+    thong_bao = st.session_state.pop(khoa, None)
+    # Không có thông báo thì không làm gì
+    if not thong_bao:
+        # Kết thúc sớm
+        return
+    # Hỗ trợ cả trường hợp lưu chuỗi đơn
+    if isinstance(thong_bao, str):
+        # Chuỗi đơn mặc định là thông báo thành công
+        st.success(thong_bao)
+        # Kết thúc sớm
+        return
+    # Bỏ qua nếu dữ liệu thông báo không đúng dạng dict
+    if not isinstance(thong_bao, dict):
+        # Kết thúc sớm
+        return
+    # Lấy nội dung thông báo
+    noi_dung = str(thong_bao.get("noi_dung", "") or "")
+    # Không có nội dung thì bỏ qua
+    if not noi_dung:
+        # Kết thúc sớm
+        return
+    # Lấy loại thông báo
+    loai = thong_bao.get("loai")
+    # Hiển thị đúng thành phần Streamlit theo loại
+    if loai == "success":
+        # Thông báo thành công màu xanh
+        st.success(noi_dung)
+    elif loai == "warning":
+        # Thông báo cảnh báo màu vàng
+        st.warning(noi_dung)
+    elif loai == "error":
+        # Thông báo lỗi màu đỏ
+        st.error(noi_dung)
+    else:
+        # Thông báo thường
+        st.info(noi_dung)
+
+
+# Hiển thị ảnh an toàn, bắt lỗi ảnh hỏng để giao diện không sập
+def _hien_thi_anh_an_toan(duong_dan, caption=None, width="content"):
+    """Gọi st.image; lỗi giải mã ảnh thì báo nhẹ và trả False."""
+    # Bọc lời gọi st.image vì ảnh hỏng có thể ném lỗi giải mã
+    try:
+        # Hiển thị ảnh gốc theo đường dẫn file tạm
+        st.image(str(duong_dan), caption=caption, width=width)
+        # Báo đã hiển thị được
+        return True
+    # Ảnh hỏng/sai định dạng không làm sập giao diện
+    except Exception:
+        # Báo nhẹ để người dùng biết ảnh không xem được
+        st.info("Không hiển thị được ảnh này.")
+        # Báo chưa hiển thị được để không gắn nút phóng to
+        return False
+
+
+# Hộp thoại phóng to ảnh dùng st.dialog (G8.14)
+@st.dialog("Ảnh gốc phóng to", width="large")
+def _mo_dialog_anh_lon(duong_dan_anh, ten_hien_thi, khoa_dialog):
+    """Mở hộp thoại có thanh trượt phóng to và khung kéo/scroll."""
+    # Ghi tên file gốc để người dùng biết đang xem ảnh nào
+    st.caption(f"Ảnh: {ten_hien_thi}")
+    # Thanh trượt chọn mức phóng to từ 1x đến 3x
+    ti_le_phong_to = st.slider(
+        "Mức phóng to",
+        min_value=1.0,
+        max_value=3.0,
+        value=1.5,
+        step=0.25,
+        key=f"thanh_truot_zoom_{khoa_dialog}",
+    )
+    # CSS cho khung ảnh lớn: cho kéo giãn kích thước và cuộn khi ảnh vượt khung
+    css_khung_anh = f"""
+    <style>
+    /* Khung ảnh lớn có thể kéo đổi kích thước và cuộn nội dung */
+    div.st-key-khung_anh_lon_{khoa_dialog} {{
+        resize: both;
+        overflow: auto;
+        min-height: 220px;
+        max-height: 70vh;
+        border: 1px solid #DCE6F2;
+    }}
+    </style>
+    """
+    # Chèn CSS nhỏ cho đúng khung ảnh của hộp thoại
+    st.markdown(css_khung_anh, unsafe_allow_html=True)
+    # Tạo khung cố định chiều cao, cho phép cuộn nội dung ảnh
+    with st.container(
+        height=480,
+        border=True,
+        key=f"khung_anh_lon_{khoa_dialog}",
+    ):
+        # Tính chiều rộng ảnh theo mức phóng to người dùng chọn
+        try:
+            # Ép về số thực an toàn
+            ti_le_dung = float(ti_le_phong_to)
+        # Giá trị lạ thì quay về 1.5
+        except (TypeError, ValueError):
+            # Mức phóng to mặc định
+            ti_le_dung = 1.5
+        # Giới hạn tỷ lệ trong khoảng thanh trượt để chiều rộng luôn hợp lệ
+        ti_le_dung = max(1.0, min(3.0, ti_le_dung))
+        # Hiển thị ảnh lớn hơn theo tỷ lệ đã chọn
+        _hien_thi_anh_an_toan(
+            duong_dan_anh,
+            caption=None,
+            width=int(320 * ti_le_dung),
+        )
+
+
+# Hiển thị ảnh gốc của bản ghi kèm nút mở hộp thoại phóng to
+def _hien_thi_anh_goc_co_zoom(ban_ghi, ds_anh_tam, bang_ten_file, ma_ban_ghi):
+    """Vẽ ảnh gốc bên trái và nút Phóng to ảnh nếu ảnh xem được."""
+    # Tìm đường dẫn ảnh tạm của bản ghi
+    duong_dan_anh = _tim_duong_dan_anh(ban_ghi, ds_anh_tam)
+    # Không có ảnh thì báo rõ thay vì làm sập giao diện
+    if not duong_dan_anh:
+        # Báo không tìm thấy ảnh gốc
+        st.info("Không tìm thấy ảnh gốc của bản ghi này.")
+        # Dừng ở đây
+        return
+    # Lấy tên file đang lưu trên bản ghi
+    ten_file = str(getattr(ban_ghi, "ten_file", "") or "")
+    # Đổi sang tên file gốc thân thiện nếu có bảng ánh xạ
+    ten_hien_thi = (
+        bang_ten_file.get(Path(ten_file).name, ten_file)
+        if isinstance(bang_ten_file, dict)
+        else ten_file
+    )
+    # Hiển thị ảnh gốc an toàn
+    hien_duoc = _hien_thi_anh_an_toan(
+        duong_dan_anh,
+        caption=ten_hien_thi or None,
+        width="stretch",
+    )
+    # Chỉ gắn nút phóng to khi ảnh thực sự hiển thị được
+    if not hien_duoc:
+        # Không vẽ nút phóng to cho ảnh hỏng
+        return
+    # Tạo khóa an toàn cho nút và hộp thoại
+    khoa = _khoa_an_toan(ma_ban_ghi)
+    # Nút mở hộp thoại phóng to ảnh
+    if st.button("Phóng to ảnh", key=f"nut_phong_to_{khoa}"):
+        # Mở hộp thoại có ảnh lớn, thanh trượt và khung cuộn
+        _mo_dialog_anh_lon(duong_dan_anh, ten_hien_thi, khoa)
+
+
+# Thực hiện thay ảnh cho một bản ghi Chưa rõ: lưu tạm, chạy pipeline, thay bản ghi
+def _thuc_hien_thay_anh(
+    ket_qua,
+    ban_ghi_cu,
+    ma_ban_ghi,
+    tep_moi,
+    ds_anh_tam,
+    thu_muc_tam,
+    cau_hinh=None,
+):
+    """Trả (thành công, kết quả mới, ds_anh_tam mới, bản ghi mới, lỗi)."""
+    # Chưa chọn file thì báo và giữ nguyên dữ liệu cũ
+    if tep_moi is None:
+        # Trả lỗi thân thiện
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            "Hãy chọn ảnh mới trước khi xác nhận thay ảnh.",
+        )
+    # Lấy tên file an toàn của ảnh mới
+    ten_file = _lam_sach_ten_file(getattr(tep_moi, "name", "") or "anh")
+    # Lấy dung lượng file mới, phòng thủ nếu thiếu
+    try:
+        # Ép về số nguyên
+        dung_luong = int(getattr(tep_moi, "size", 0) or 0)
+    # Giá trị lạ coi như 0 byte để bước đọc thực tế tự kiểm tra
+    except (TypeError, ValueError):
+        # Dung lượng mặc định
+        dung_luong = 0
+    # Kiểm tra loại file và dung lượng bằng đúng hàm của app
+    ds_ly_do = _kiem_tra_file(ten_file, dung_luong)
+    # File không hợp lệ thì không đụng dữ liệu cũ
+    if ds_ly_do:
+        # Trả lỗi kèm lý do cụ thể
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            f"Không thể thay ảnh {ten_file}: {', '.join(ds_ly_do)}.",
+        )
+    # Đọc nội dung file mới
+    try:
+        # Streamlit UploadedFile có getvalue()
+        noi_dung_moi = tep_moi.getvalue()
+    # Không đọc được file thì báo lỗi
+    except Exception:
+        # Giữ nguyên dữ liệu cũ
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            "Không đọc được file ảnh mới, dữ liệu cũ được giữ nguyên.",
+        )
+    # Phòng thủ kiểm tra lại dung lượng thật của nội dung đọc được
+    if len(noi_dung_moi) > DUNG_LUONG_TOI_DA_BYTE:
+        # Trả lỗi quá dung lượng cho phép
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            f"Không thể thay ảnh {ten_file}: dung lượng "
+            f"{_hien_thi_mb(len(noi_dung_moi))} MB vượt quá "
+            f"{DUNG_LUONG_TOI_DA_MB} MB.",
+        )
+    # Lấy thư mục tạm của phiên; chưa có thì tạo mới
+    if not thu_muc_tam:
+        # Tạo/lấy thư mục tạm chuẩn của phiên
+        thu_muc_tam = _lay_thu_muc_tam()
+    # Ép về đối tượng Path để thao tác file
+    thu_muc_dung = Path(str(thu_muc_tam))
+    # Chuẩn bị đường dẫn ảnh mới nằm trong thư mục tạm của phiên
+    try:
+        # Đảm bảo thư mục tạm tồn tại
+        thu_muc_dung.mkdir(parents=True, exist_ok=True)
+        # Tạo tên file mới không trùng file đang có
+        so_thu_tu = 1
+        # Lặp đến khi tìm được đường dẫn chưa tồn tại
+        while True:
+            # Tên file thay thế gắn mã bản ghi để dễ đối chiếu
+            duong_dan_moi = (
+                thu_muc_dung
+                / f"thay_{_khoa_an_toan(ma_ban_ghi)}_{so_thu_tu:03d}_{ten_file}"
+            )
+            # Đường dẫn chưa bị chiếm thì dùng
+            if not duong_dan_moi.exists():
+                # Thoát vòng lặp tìm tên
+                break
+            # Tăng số thứ tự để tránh ghi đè
+            so_thu_tu += 1
+        # Ghi nội dung ảnh mới vào thư mục tạm của phiên
+        duong_dan_moi.write_bytes(noi_dung_moi)
+    # Không ghi được file mới thì giữ nguyên dữ liệu cũ
+    except Exception:
+        # Giữ nguyên kết quả và thông báo lỗi
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            "Không lưu được ảnh mới vào thư mục tạm, dữ liệu cũ được giữ nguyên.",
+        )
+    # Chạy lại pipeline cho đúng ảnh mới
+    try:
+        # Xử lý một ảnh mới, luôn tắt AI theo yêu cầu
+        ket_qua_moi_anh = process_nhieu([str(duong_dan_moi)], dung_ai=False)
+    # Pipeline lỗi bất ngờ thì xóa file mới, giữ dữ liệu cũ
+    except Exception:
+        # Xóa file tạm mới vừa ghi
+        try:
+            duong_dan_moi.unlink(missing_ok=True)
+        # Bỏ qua lỗi xóa file
+        except OSError:
+            pass
+        # Trả lỗi thân thiện
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            "Có lỗi khi xử lý ảnh mới, dữ liệu cũ được giữ nguyên.",
+        )
+    # Gom mọi bản ghi trong kết quả pipeline của một ảnh
+    ds_ban_ghi_moi = []
+    # Chỉ gom khi kết quả đúng từ điển
+    if isinstance(ket_qua_moi_anh, dict):
+        # Duyệt đủ 3 nhóm
+        for nhom in NHOM_HOP_LE:
+            # Lấy danh sách bản ghi của nhóm
+            ds_nhom = ket_qua_moi_anh.get(nhom)
+            # Chỉ nhận list/tuple
+            if isinstance(ds_nhom, (list, tuple)):
+                # Thêm các bản ghi khác None
+                ds_ban_ghi_moi.extend(
+                    ban_ghi for ban_ghi in ds_nhom if ban_ghi is not None
+                )
+    # Pipeline phải trả đúng một bản ghi cho một ảnh
+    if len(ds_ban_ghi_moi) != 1:
+        # Xóa file tạm mới
+        try:
+            duong_dan_moi.unlink(missing_ok=True)
+        # Bỏ qua lỗi xóa file
+        except OSError:
+            pass
+        # Giữ nguyên dữ liệu cũ
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            "Không đọc được kết quả xử lý ảnh mới, dữ liệu cũ được giữ nguyên.",
+        )
+    # Lấy bản ghi mới duy nhất
+    ban_ghi_moi = ds_ban_ghi_moi[0]
+    # Gắn đúng tên file tạm mới để ánh xạ ảnh và mã bản ghi
+    try:
+        ban_ghi_moi.ten_file = duong_dan_moi.name
+    # Bản ghi lạ không cho ghi thì bỏ qua an toàn
+    except Exception:
+        pass
+    # Thay bản ghi cũ bằng bản ghi mới, đồng bộ L10 và phân loại lại
+    ket_qua_moi, da_thay = _thay_ban_ghi_trong_ket_qua(
+        ket_qua, ban_ghi_cu, ban_ghi_moi, cau_hinh
+    )
+    # Không thay được thì xóa file mới và giữ dữ liệu cũ
+    if not da_thay:
+        # Xóa file tạm mới
+        try:
+            duong_dan_moi.unlink(missing_ok=True)
+        # Bỏ qua lỗi xóa file
+        except OSError:
+            pass
+        # Trả lỗi an toàn
+        return (
+            False,
+            ket_qua,
+            ds_anh_tam,
+            None,
+            "Không tìm thấy bản ghi cũ để thay thế, dữ liệu cũ được giữ nguyên.",
+        )
+    # Tạo danh sách ảnh tạm mới, thay đúng mục ảnh cũ nếu có
+    ten_cu = Path(str(getattr(ban_ghi_cu, "ten_file", "") or "")).name
+    # Danh sách ảnh tạm sau khi thay
+    ds_anh_tam_moi = []
+    # Cờ cho biết đã thay được mục ảnh cũ chưa
+    da_thay_muc_anh = False
+    # Duyệt từng mục ảnh tạm hiện có
+    for muc in list(ds_anh_tam or []):
+        # Kiểm tra mục đúng cấu trúc và trùng tên file ảnh cũ
+        if (
+            isinstance(muc, dict)
+            and Path(str(muc.get("duong_dan_tam", ""))).name == ten_cu
+        ):
+            # Chỉ thay lần gặp đầu tiên, bỏ mục trùng nếu có
+            if not da_thay_muc_anh:
+                # Ghi mục ảnh tạm mới vào cùng vị trí
+                ds_anh_tam_moi.append(
+                    {
+                        "ten_goc": ten_file,
+                        "duong_dan_tam": str(duong_dan_moi),
+                        "kich_thuoc": len(noi_dung_moi),
+                    }
+                )
+                # Đánh dấu đã thay
+                da_thay_muc_anh = True
+            # Bỏ qua mục ảnh cũ
             continue
-        # Hiển thị tên file và nhóm kết quả, sau đó là các câu hướng dẫn
-        st.markdown(f"**{ten_hien_thi}** — {TEN_NHOM.get(trang_thai, trang_thai)}")
-        # Gom các câu hướng dẫn thành danh sách gạch đầu dòng
-        st.warning("\n".join(f"- {thong_bao}" for thong_bao in ds_thong_bao))
+        # Giữ nguyên các mục ảnh khác
+        ds_anh_tam_moi.append(muc)
+    # Không thấy mục ảnh cũ thì thêm mới vào cuối danh sách
+    if not da_thay_muc_anh:
+        # Thêm mục ảnh tạm mới
+        ds_anh_tam_moi.append(
+            {
+                "ten_goc": ten_file,
+                "duong_dan_tam": str(duong_dan_moi),
+                "kich_thuoc": len(noi_dung_moi),
+            }
+        )
+    # Xóa file ảnh tạm cũ sau khi đã thay thành công
+    duong_dan_cu = _tim_duong_dan_anh(ban_ghi_cu, ds_anh_tam)
+    # Chỉ xóa khi tìm thấy đường dẫn cũ
+    if duong_dan_cu:
+        # Bọc lỗi xóa file để không làm hỏng kết quả đã thay
+        try:
+            # Chỉ xóa file nằm trong thư mục tạm của phiên cho an toàn
+            duong_dan_cu_tuyet_doi = Path(duong_dan_cu).resolve()
+            # So sánh thư mục cha với thư mục tạm của phiên
+            if duong_dan_cu_tuyet_doi.parent == thu_muc_dung.resolve():
+                # Xóa file ảnh tạm cũ
+                duong_dan_cu_tuyet_doi.unlink(missing_ok=True)
+        # Lỗi xóa file không làm mất kết quả thay ảnh
+        except OSError:
+            pass
+    # Trả về kết quả thay ảnh thành công
+    return True, ket_qua_moi, ds_anh_tam_moi, ban_ghi_moi, ""
+
+
+# Hiển thị 1 bản ghi Cần xem lại: ảnh trái, lý do vàng và form 8 trường bên phải
+def _hien_thi_can_xem_lai(ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_anh_tam):
+    """Vẽ từng bản ghi Cần xem lại kèm nút Lưu thay đổi và Xác nhận đúng."""
+    # Duyệt từng bản ghi cần xem lại
+    for ban_ghi in ds_can_xem_lai:
+        # Lấy mã định danh bền vững của bản ghi
+        ma_ban_ghi = bang_ma.get(id(ban_ghi), "")
+        # Tạo khóa an toàn cho widget/CSS
+        khoa = _khoa_an_toan(ma_ban_ghi)
+        # Lấy phiên bản form hiện tại để làm mới ô nhập khi cần
+        phien_ban = _lay_phieu_ban_form(ma_ban_ghi)
+        # Lấy tên file đang lưu trên bản ghi
+        ten_file = str(getattr(ban_ghi, "ten_file", "") or "?")
+        # Đổi sang tên file gốc thân thiện nếu ánh xạ được
+        ten_hien_thi = bang_ten_file.get(Path(ten_file).name, ten_file)
+        # Hiển thị tên file và nhóm để người dùng dễ theo dõi
+        st.markdown(
+            f"**{ten_hien_thi}** — {TEN_NHOM.get('can_xem_lai', 'Cần xem lại')}"
+        )
+        # Chia mỗi bản ghi thành 2 cột: ảnh bên trái, form bên phải
+        cot_anh, cot_form = st.columns([1, 1.2])
+        # Cột trái: ảnh gốc và nút phóng to
+        with cot_anh:
+            # Vẽ ảnh gốc kèm nút mở hộp thoại phóng to (G8.14)
+            _hien_thi_anh_goc_co_zoom(
+                ban_ghi, ds_anh_tam, bang_ten_file, ma_ban_ghi
+            )
+        # Cột phải: danh sách lý do màu vàng và form 8 trường
+        with cot_form:
+            # Lấy các câu hướng dẫn thân thiện từ lý do nghi ngờ
+            ds_thong_bao = thong_bao_cua_ban_ghi(ban_ghi)
+            # Chỉ hiển thị khối cảnh báo khi thực sự có câu cần nhắc
+            if ds_thong_bao:
+                # Hiển thị danh sách lý do nghi ngờ nổi bật màu vàng
+                st.warning(
+                    "\n".join(f"- {thong_bao}" for thong_bao in ds_thong_bao)
+                )
+            # Xác định các trường đang bị nghi ngờ để tô vàng
+            tap_truong_to_vang = _cac_truong_can_to_vang(ban_ghi)
+            # Gom các quy tắc CSS tô vàng cho đúng các trường này
+            ds_css_to_vang = []
+            # Duyệt từng trường cần tô vàng
+            for truong in COT_DU_LIEU_BANG:
+                # Chỉ thêm CSS cho trường có trong danh sách nghi ngờ
+                if truong not in tap_truong_to_vang:
+                    # Sang trường kế tiếp
+                    continue
+                # Khóa container của đúng trường này
+                khoa_truong = f"o_nghi_ngo_{khoa}_{truong}"
+                # Tô nền vàng nhạt, viền vàng đậm cho ô nhập nghi ngờ
+                ds_css_to_vang.append(
+                    f"div.st-key-{khoa_truong} input {{ "
+                    "background-color: #FFF3CD !important; "
+                    "border-color: #F9A825 !important; }"
+                )
+                # Tô nhãn trường màu vàng đậm để dễ nhìn
+                ds_css_to_vang.append(
+                    f"div.st-key-{khoa_truong} label {{ "
+                    "color: #8A6D00 !important; font-weight: 600; }"
+                )
+            # Chèn CSS tô vàng nếu có trường nghi ngờ
+            if ds_css_to_vang:
+                # Gói trong thẻ style
+                st.markdown(
+                    "<style>\n" + "\n".join(ds_css_to_vang) + "\n</style>",
+                    unsafe_allow_html=True,
+                )
+            # Tạo form 8 trường dữ liệu của CCCD
+            with st.form(
+                key=f"form_xem_lai_{khoa}_{phien_ban}",
+                border=True,
+            ):
+                # Dict gom giá trị hiện tại trên form
+                gia_tri_form = {}
+                # Duyệt đủ 8 trường theo thứ tự cột tiếng Việt
+                for truong, ten_cot in COT_DU_LIEU_BANG.items():
+                    # Lấy giá trị hiện có của trường để điền sẵn
+                    gia_tri_hien_co = _hien_thi_gia_tri_bang(
+                        getattr(ban_ghi, truong, None)
+                    )
+                    # Khóa riêng của ô nhập theo bản ghi, phiên bản và trường
+                    khoa_nhap = f"o_xem_lai_{khoa}_{phien_ban}_{truong}"
+                    # Trường nghi ngờ được bọc container để CSS tô vàng
+                    if truong in tap_truong_to_vang:
+                        # Bọc ô nhập trong container có khóa riêng
+                        with st.container(
+                            key=f"o_nghi_ngo_{khoa}_{truong}"
+                        ):
+                            # Ô nhập văn bản cho trường nghi ngờ
+                            gia_tri_form[truong] = st.text_input(
+                                ten_cot,
+                                value=gia_tri_hien_co,
+                                key=khoa_nhap,
+                            )
+                    # Trường không nghi ngờ vẽ bình thường
+                    else:
+                        # Ô nhập văn bản cho trường bình thường
+                        gia_tri_form[truong] = st.text_input(
+                            ten_cot,
+                            value=gia_tri_hien_co,
+                            key=khoa_nhap,
+                        )
+                # Nút lưu dữ liệu đã sửa trên form
+                bam_luu = st.form_submit_button(
+                    "Lưu thay đổi",
+                    type="primary",
+                    key=f"nut_luu_xem_lai_{khoa}_{phien_ban}",
+                )
+                # Nút xác nhận đúng và chuyển sang Chắc chắn nếu hợp lệ
+                bam_xac_nhan = st.form_submit_button(
+                    "Xác nhận đúng",
+                    key=f"nut_xac_nhan_{khoa}_{phien_ban}",
+                )
+            # Xử lý nút Lưu thay đổi của riêng bản ghi này
+            if bam_luu:
+                # Bọc lỗi bất ngờ để giao diện không sập
+                try:
+                    # Áp dụng dữ liệu form, kiểm tra lại và phân loại
+                    ket_qua_moi, co_thay_doi = _ap_dung_form_can_xem_lai(
+                        ket_qua, ban_ghi, gia_tri_form, CAU_HINH
+                    )
+                # Lỗi bất ngờ thì báo câu thân thiện, không lưu dở dang
+                except Exception:
+                    # Báo thử lại
+                    st.error("Có lỗi khi lưu thay đổi, hãy thử lại.")
+                else:
+                    # Không sửa ô nào thì chỉ báo, không rerun
+                    if not co_thay_doi:
+                        # Nhắc người dùng chưa sửa gì
+                        st.info("Không có thay đổi nào để lưu.")
+                    # Có sửa thì lưu kết quả mới và vẽ lại giao diện
+                    else:
+                        # Ghi kết quả mới vào phiên
+                        st.session_state[KHOA_KET_QUA] = ket_qua_moi
+                        # Báo đã lưu trong tab Cần xem lại
+                        _dat_thong_bao_tab(
+                            KHOA_THONG_BAO_XEM_LAI,
+                            "Đã lưu thay đổi.",
+                            "success",
+                        )
+                        # Tăng phiên bản form và bảng để làm mới giao diện
+                        _tang_phieu_ban_form(ma_ban_ghi)
+                        _tang_phien_ban_bang()
+                        # Dựng lại giao diện để thẻ/tab đổi số lượng nếu cần
+                        st.rerun()
+            # Xử lý nút Xác nhận đúng của riêng bản ghi này
+            if bam_xac_nhan:
+                # Bọc lỗi bất ngờ để giao diện không sập
+                try:
+                    # Áp dụng dữ liệu form rồi chạy lại kiểm tra
+                    ket_qua_moi, da_xac_nhan = _xac_nhan_dung_trong_ket_qua(
+                        ket_qua,
+                        ban_ghi,
+                        cau_hinh=CAU_HINH,
+                        gia_tri_form=gia_tri_form,
+                    )
+                # Lỗi bất ngờ thì báo thân thiện, giữ dữ liệu cũ
+                except Exception:
+                    # Báo thử lại
+                    st.error("Có lỗi khi xác nhận đúng, hãy thử lại.")
+                else:
+                    # Ghi kết quả mới vào phiên làm việc
+                    st.session_state[KHOA_KET_QUA] = ket_qua_moi
+                    # Tăng phiên bản form và bảng để làm mới giao diện
+                    _tang_phieu_ban_form(ma_ban_ghi)
+                    _tang_phien_ban_bang()
+                    # Báo thành công nếu đã đủ điều kiện lên Chắc chắn
+                    if da_xac_nhan:
+                        # Báo đã xác nhận và chuyển nhóm
+                        _dat_thong_bao_tab(
+                            KHOA_THONG_BAO_XEM_LAI,
+                            "Đã xác nhận đúng và chuyển sang nhóm Chắc chắn.",
+                            "success",
+                        )
+                    # Còn lý do cứng thì giữ nhóm và báo cần sửa tiếp
+                    else:
+                        # Báo chưa thể xác nhận vì còn lý do cứng
+                        _dat_thong_bao_tab(
+                            KHOA_THONG_BAO_XEM_LAI,
+                            "Chưa thể xác nhận vì còn lý do cần xử lý. "
+                            "Hãy xem lại các lý do màu vàng và sửa dữ liệu.",
+                            "warning",
+                        )
+                    # Dựng lại giao diện để thẻ, tab và bản ghi cập nhật ngay
+                    st.rerun()
+
+
+# Hiển thị 1 bản ghi Chưa rõ: ảnh, lý do, nhập tay và thay ảnh khác
+def _hien_thi_chua_ro(ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam):
+    """Vẽ từng bản ghi Chưa rõ kèm form nhập tay và khu vực thay ảnh khác."""
+    # Lấy danh sách trường bắt buộc từ cấu hình
+    ds_truong_bat_buoc = list(
+        CAU_HINH.get("truong_bat_buoc") or ("so_cccd", "ho_ten", "ngay_sinh")
+    )
+    # Duyệt từng bản ghi chưa rõ
+    for ban_ghi in ds_chua_ro:
+        # Lấy mã định danh bền vững của bản ghi
+        ma_ban_ghi = bang_ma.get(id(ban_ghi), "")
+        # Tạo khóa an toàn cho widget/CSS
+        khoa = _khoa_an_toan(ma_ban_ghi)
+        # Lấy phiên bản form hiện tại để làm mới ô nhập khi cần
+        phien_ban = _lay_phieu_ban_form(ma_ban_ghi)
+        # Lấy tên file đang lưu trên bản ghi
+        ten_file = str(getattr(ban_ghi, "ten_file", "") or "?")
+        # Đổi sang tên file gốc thân thiện nếu ánh xạ được
+        ten_hien_thi = bang_ten_file.get(Path(ten_file).name, ten_file)
+        # Hiển thị tên file và nhóm để người dùng dễ theo dõi
+        st.markdown(
+            f"**{ten_hien_thi}** — {TEN_NHOM.get('chua_ro', 'Chưa rõ')}"
+        )
+        # Chia mỗi bản ghi thành 2 cột: ảnh bên trái, lý do/nhập tay bên phải
+        cot_anh, cot_nhap = st.columns([1, 1.2])
+        # Cột trái: ảnh gốc và nút phóng to
+        with cot_anh:
+            # Vẽ ảnh gốc kèm nút mở hộp thoại phóng to (G8.14)
+            _hien_thi_anh_goc_co_zoom(
+                ban_ghi, ds_anh_tam, bang_ten_file, ma_ban_ghi
+            )
+        # Cột phải: lý do không đọc được, form nhập tay và thay ảnh khác
+        with cot_nhap:
+            # Lấy các câu hướng dẫn thân thiện từ lý do hiện có
+            ds_thong_bao = thong_bao_cua_ban_ghi(ban_ghi)
+            # Chỉ hiển thị khối lý do khi bản ghi thực sự có lý do
+            if ds_thong_bao:
+                # Hiển thị lý do bằng khối màu vàng
+                st.warning(
+                    "\n".join(f"- {thong_bao}" for thong_bao in ds_thong_bao)
+                )
+            # Tạo form nhập tay các trường bắt buộc
+            with st.form(
+                key=f"form_nhap_tay_{khoa}_{phien_ban}",
+                border=True,
+            ):
+                # Dict gom dữ liệu người dùng nhập trên form
+                gia_tri_nhap = {}
+                # Duyệt từng trường bắt buộc theo cấu hình
+                for truong in ds_truong_bat_buoc:
+                    # Lấy nhãn tiếng Việt của trường, thiếu thì dùng mã trường
+                    ten_cot = COT_DU_LIEU_BANG.get(truong, str(truong))
+                    # Lấy giá trị hiện có để điền sẵn nếu đã có
+                    gia_tri_hien_co = _hien_thi_gia_tri_bang(
+                        getattr(ban_ghi, truong, None)
+                    )
+                    # Ô nhập văn bản cho trường bắt buộc
+                    gia_tri_nhap[truong] = st.text_input(
+                        ten_cot,
+                        value=gia_tri_hien_co,
+                        key=f"o_nhap_tay_{khoa}_{phien_ban}_{truong}",
+                    )
+                # Nút lưu dữ liệu nhập tay
+                bam_nhap_tay = st.form_submit_button(
+                    "Lưu dữ liệu nhập tay",
+                    type="primary",
+                    key=f"nut_nhap_tay_{khoa}_{phien_ban}",
+                )
+            # Xử lý nút lưu dữ liệu nhập tay
+            if bam_nhap_tay:
+                # Bọc lỗi bất ngờ để giao diện không sập
+                try:
+                    # Ghi dữ liệu nhập tay, chạy lại kiểm tra theo G7
+                    ket_qua_moi = _nhap_tay_ban_ghi_chua_ro(
+                        ket_qua, ban_ghi, gia_tri_nhap, CAU_HINH
+                    )
+                # Lỗi bất ngờ thì báo thân thiện, không lưu dở dang
+                except Exception:
+                    # Báo thử lại
+                    st.error("Có lỗi khi lưu dữ liệu nhập tay, hãy thử lại.")
+                else:
+                    # Ghi kết quả mới vào phiên làm việc
+                    st.session_state[KHOA_KET_QUA] = ket_qua_moi
+                    # Tăng phiên bản form và bảng để làm mới giao diện
+                    _tang_phieu_ban_form(ma_ban_ghi)
+                    _tang_phien_ban_bang()
+                    # Báo kết quả tùy theo nhóm mới (không bao giờ lên Chắc chắn)
+                    if getattr(ban_ghi, "trang_thai", None) == "can_xem_lai":
+                        # Đã đủ dữ liệu, chuyển sang Cần xem lại để xác nhận
+                        _dat_thong_bao_tab(
+                            KHOA_THONG_BAO_CHUA_RO,
+                            "Đã lưu dữ liệu nhập tay và chuyển sang nhóm "
+                            "Cần xem lại để xác nhận.",
+                            "success",
+                        )
+                    # Còn thiếu hoặc sai dữ liệu thì vẫn ở Chưa rõ
+                    else:
+                        # Báo vẫn cần kiểm tra thêm
+                        _dat_thong_bao_tab(
+                            KHOA_THONG_BAO_CHUA_RO,
+                            "Đã lưu dữ liệu nhập tay nhưng vẫn còn thiếu "
+                            "hoặc sai thông tin cần kiểm tra.",
+                            "warning",
+                        )
+                    # Dựng lại giao diện để cập nhật nhóm và số lượng
+                    st.rerun()
+            # Nút mở khu vực thay ảnh khác
+            if st.button(
+                "Thay ảnh khác",
+                key=f"nut_thay_anh_{khoa}_{phien_ban}",
+            ):
+                # Ghi nhớ bản ghi đang mở khu vực thay ảnh
+                st.session_state[KHOA_THAY_ANH_DANG_MO] = ma_ban_ghi
+            # Chỉ hiển thị khu vực thay ảnh cho đúng bản ghi đang mở
+            if st.session_state.get(KHOA_THAY_ANH_DANG_MO) == ma_ban_ghi:
+                # Cảnh báo trước rằng dữ liệu nhập tay cũ sẽ mất
+                st.warning(
+                    "Cảnh báo: dữ liệu nhập tay cũ của ảnh này sẽ mất "
+                    "khi thay ảnh khác."
+                )
+                # Ô chọn ảnh mới thay thế
+                tep_thay = st.file_uploader(
+                    "Chọn ảnh khác cho bản ghi này",
+                    accept_multiple_files=False,
+                    key=f"o_tai_anh_thay_{khoa}_{phien_ban}",
+                    help=(
+                        "Chỉ nhận ảnh JPG, JPEG, PNG; "
+                        f"mỗi ảnh tối đa {DUNG_LUONG_TOI_DA_MB} MB."
+                    ),
+                )
+                # Hai cột cho nút xác nhận thay và nút hủy
+                cot_xac_nhan, cot_huy = st.columns(2)
+                # Cột trái: nút xác nhận thay ảnh
+                with cot_xac_nhan:
+                    # Nút bắt đầu thay ảnh
+                    bam_xac_nhan_thay = st.button(
+                        "Xác nhận thay ảnh",
+                        type="primary",
+                        key=f"nut_xac_nhan_thay_{khoa}_{phien_ban}",
+                    )
+                # Cột phải: nút hủy
+                with cot_huy:
+                    # Nút đóng khu vực thay ảnh, giữ nguyên dữ liệu cũ
+                    bam_huy_thay = st.button(
+                        "Hủy",
+                        key=f"nut_huy_thay_{khoa}_{phien_ban}",
+                    )
+                # Hủy thì đóng khu vực thay ảnh và vẽ lại giao diện
+                if bam_huy_thay:
+                    # Xóa trạng thái đang mở thay ảnh
+                    st.session_state[KHOA_THAY_ANH_DANG_MO] = None
+                    # Vẽ lại để ẩn khu vực thay ảnh
+                    st.rerun()
+                # Xác nhận thay ảnh
+                if bam_xac_nhan_thay:
+                    # Bọc lỗi bất ngờ để giao diện không sập
+                    try:
+                        # Lưu ảnh mới vào thư mục tạm, chạy pipeline và thay bản ghi
+                        (
+                            thanh_cong,
+                            ket_qua_moi,
+                            ds_anh_tam_moi,
+                            ban_ghi_moi,
+                            thong_bao_loi,
+                        ) = _thuc_hien_thay_anh(
+                            ket_qua,
+                            ban_ghi,
+                            ma_ban_ghi,
+                            tep_thay,
+                            ds_anh_tam,
+                            st.session_state.get(KHOA_THU_MUC_TAM),
+                            CAU_HINH,
+                        )
+                    # Lỗi bất ngờ thì giữ nguyên dữ liệu cũ
+                    except Exception:
+                        # Đánh dấu thất bại
+                        thanh_cong = False
+                        # Báo lỗi thân thiện
+                        thong_bao_loi = (
+                            "Có lỗi khi thay ảnh, dữ liệu cũ được giữ nguyên."
+                        )
+                    # Thất bại thì báo lỗi, không đổi dữ liệu cũ
+                    if not thanh_cong:
+                        # Hiển thị lý do lỗi cụ thể
+                        st.error(str(thong_bao_loi))
+                    # Thành công thì cập nhật phiên và giữ nguyên Mã bản ghi
+                    else:
+                        # Sao chép bảng mã cũ để cập nhật mã cho bản ghi mới
+                        bang_ma_moi = (
+                            dict(bang_ma) if isinstance(bang_ma, dict) else {}
+                        )
+                        # Lấy mã cũ của bản ghi trước khi thay
+                        ma_cu = bang_ma_moi.get(id(ban_ghi), ma_ban_ghi)
+                        # Bỏ ánh xạ của đối tượng bản ghi cũ
+                        bang_ma_moi.pop(id(ban_ghi), None)
+                        # Gán lại đúng mã cũ cho bản ghi mới
+                        if ma_cu:
+                            # Giữ nguyên Mã bản ghi qua lần thay ảnh
+                            bang_ma_moi[id(ban_ghi_moi)] = ma_cu
+                        # Lưu kết quả mới vào phiên
+                        st.session_state[KHOA_KET_QUA] = ket_qua_moi
+                        # Lưu danh sách ảnh tạm đã thay ảnh mới
+                        st.session_state[KHOA_ANH_TAM] = ds_anh_tam_moi
+                        # Lưu bảng mã đã chuyển mã cũ sang bản ghi mới
+                        st.session_state[KHOA_MA_BAN_GHI] = bang_ma_moi
+                        # Đóng khu vực thay ảnh
+                        st.session_state[KHOA_THAY_ANH_DANG_MO] = None
+                        # Tăng phiên bản form/bảng để làm mới giao diện
+                        _tang_phieu_ban_form(ma_cu or ma_ban_ghi)
+                        _tang_phien_ban_bang()
+                        # Báo đã thay ảnh thành công
+                        _dat_thong_bao_tab(
+                            KHOA_THONG_BAO_CHUA_RO,
+                            "Đã thay ảnh và cập nhật kết quả.",
+                            "success",
+                        )
+                        # Vẽ lại giao diện để thấy nhóm và ảnh mới
+                        st.rerun()
 
 
 # Hiển thị tổng kết, thẻ thống kê và thông báo dễ hiểu sau khi xử lý ảnh
@@ -593,6 +2011,12 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
     # Tổng số bản ghi đã xử lý và bảng đổi tên file gốc
     tong_so = len(ds_chac_chan) + len(ds_can_xem_lai) + len(ds_chua_ro)
     bang_ten_file = _bang_ten_file_goc(ds_anh_tam)
+    # Cấp/bổ sung mã định danh cho cả 3 nhóm trước khi vẽ giao diện
+    bang_ma = _dam_bao_ma_ban_ghi(
+        ket_qua, st.session_state.get(KHOA_MA_BAN_GHI)
+    )
+    # Lưu bảng mã vào phiên để các tab và lần rerun dùng chung
+    st.session_state[KHOA_MA_BAN_GHI] = bang_ma
     # Hiển thị dòng tổng kết số lượng 3 nhóm
     st.success(
         f"Đã xử lý xong {tong_so} ảnh: Chắc chắn {len(ds_chac_chan)}, "
@@ -666,12 +2090,6 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
             # Thông báo nhóm chưa có bản ghi nào
             st.info("Chưa có bản ghi nào trong nhóm này.")
         else:
-            # Lấy và bổ sung mã định danh cho mọi bản ghi nếu còn thiếu
-            bang_ma = _dam_bao_ma_ban_ghi(
-                ket_qua, st.session_state.get(KHOA_MA_BAN_GHI)
-            )
-            # Lưu bảng mã vào phiên để các lần rerun và lần lưu sau dùng lại
-            st.session_state[KHOA_MA_BAN_GHI] = bang_ma
             # Tạo bảng dữ liệu tiếng Việt cho các bản ghi Chắc chắn
             bang_chac_chan = _tao_bang_chac_chan(
                 ds_chac_chan, bang_ma, bang_ten_file
@@ -744,22 +2162,30 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
                         st.rerun()
     # Nội dung tab Cần xem lại
     with tab_can_xem_lai:
+        # Hiển thị thông báo của lần thao tác trước (nếu có)
+        _hien_thi_thong_bao_tab(KHOA_THONG_BAO_XEM_LAI)
         # Nhóm rỗng thì báo rõ cho người dùng
         if not ds_can_xem_lai:
             # Thông báo nhóm chưa có bản ghi nào
             st.info("Chưa có bản ghi nào trong nhóm này.")
         else:
-            # Hiển thị cảnh báo thân thiện của các bản ghi cần xem lại
-            _hien_thi_canh_bao_nhom(ds_can_xem_lai, "can_xem_lai", bang_ten_file)
+            # Hiển thị từng bản ghi: ảnh trái, lý do vàng và form 8 trường phải
+            _hien_thi_can_xem_lai(
+                ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_anh_tam
+            )
     # Nội dung tab Chưa rõ
     with tab_chua_ro:
+        # Hiển thị thông báo của lần thao tác trước (nếu có)
+        _hien_thi_thong_bao_tab(KHOA_THONG_BAO_CHUA_RO)
         # Nhóm rỗng thì báo rõ cho người dùng
         if not ds_chua_ro:
             # Thông báo nhóm chưa có bản ghi nào
             st.info("Chưa có bản ghi nào trong nhóm này.")
         else:
-            # Hiển thị cảnh báo thân thiện của các bản ghi chưa rõ
-            _hien_thi_canh_bao_nhom(ds_chua_ro, "chua_ro", bang_ten_file)
+            # Hiển thị từng bản ghi: ảnh, lý do, nhập tay và thay ảnh khác
+            _hien_thi_chua_ro(
+                ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam
+            )
 
 
 # Kiểm tra loại file và dung lượng, trả danh sách lý do bỏ qua (rỗng = hợp lệ)
