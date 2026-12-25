@@ -1938,6 +1938,148 @@ def test_g8_11_l10_go_khoi_ban_ghi_chua_xac_nhan_khi_het_trung():
     assert ban_ghi_mot in ket_qua_moi["can_xem_lai"]
 
 
+# G8.11: A và B trùng số CCCD, xác nhận A rồi thao tác trên C thì A vẫn ở Chắc chắn
+def test_g8_11_l10_xac_nhan_a_roi_thao_tac_c_khong_doi_a():
+    """Kiểm tra A đã xác nhận không bị ảnh hưởng khi sửa dữ liệu bản ghi C khác."""
+    # Bản ghi A trùng số CCCD với B, đang chờ xử lý trùng
+    ban_ghi_a = _tao_ban_ghi_chac_chan_mau("anh_a.jpg", "001090000001")
+    # Bản ghi B cũng đang chờ xử lý trùng với A
+    ban_ghi_b = _tao_ban_ghi_chac_chan_mau(
+        "anh_b.jpg", "001090000001", "Trần Văn Bình"
+    )
+    # Đặt A và B vào nhóm Cần xem lại với đúng lý do L10 tham chiếu nhau
+    for ban_ghi, ten_file_khac in (
+        (ban_ghi_a, ban_ghi_b.ten_file),
+        (ban_ghi_b, ban_ghi_a.ten_file),
+    ):
+        # Bản ghi đang chờ người dùng xác nhận
+        ban_ghi.trang_thai = "can_xem_lai"
+        # Chưa xác nhận
+        ban_ghi.da_xac_nhan = False
+        # Chỉ có lý do L10 do trùng số CCCD
+        ban_ghi.ly_do = [
+            tao_ly_do("L10", "so_cccd", f"Trùng số CCCD với ảnh {ten_file_khac}")
+        ]
+    # Bản ghi C độc lập, không trùng số CCCD với ai
+    ban_ghi_c = _tao_ban_ghi_chac_chan_mau(
+        "anh_c.jpg", "001090000003", "Lê Văn Cường"
+    )
+    # Kết quả ban đầu: C ở Chắc chắn, A và B ở Cần xem lại
+    ket_qua = {
+        "chac_chan": [ban_ghi_c],
+        "can_xem_lai": [ban_ghi_a, ban_ghi_b],
+        "chua_ro": [],
+    }
+    # Xác nhận đúng cho A
+    ket_qua_sau_a, da_xac_nhan = _xac_nhan_dung_trong_ket_qua(ket_qua, ban_ghi_a)
+    # A đã được xác nhận thành công
+    assert da_xac_nhan is True
+    # A lên nhóm Chắc chắn
+    assert ban_ghi_a in ket_qua_sau_a["chac_chan"]
+    # A không còn lý do L10
+    assert ban_ghi_a.ly_do == []
+    # B vẫn chờ ở Cần xem lại với L10 vì trùng A
+    assert ban_ghi_b in ket_qua_sau_a["can_xem_lai"]
+    # B vẫn có lý do L10
+    assert [ly_do["ma"] for ly_do in ban_ghi_b.ly_do] == ["L10"]
+    # Cấp mã bản ghi cho cả 3 để dựng bảng Chắc chắn
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua_sau_a)
+    # Tạo bảng sửa nhanh của nhóm Chắc chắn gồm C và A
+    bang = _tao_bang_chac_chan(ket_qua_sau_a["chac_chan"], bang_ma)
+    # Tìm đúng dòng của bản ghi C theo mã bản ghi
+    dieu_kien_c = bang[COT_MA_BAN_GHI] == bang_ma[id(ban_ghi_c)]
+    # Sửa họ tên hợp lệ của C trên bảng
+    bang.loc[dieu_kien_c, COT_DU_LIEU_BANG["ho_ten"]] = "Lê Văn Cường Mới"
+    # Lưu bảng Chắc chắn để kiểm tra lại C
+    ket_qua_sau_c, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
+        ket_qua_sau_a, bang, bang_ma
+    )
+    # Chỉ đúng dòng C thay đổi
+    assert so_dong_da_sua == 1
+    # C đã đổi dữ liệu đúng giá trị mới
+    assert ban_ghi_c.ho_ten == "Lê Văn Cường Mới"
+    # C chuyển khỏi nhóm Chắc chắn
+    assert ban_ghi_c not in ket_qua_sau_c["chac_chan"]
+    # C sang nhóm Cần xem lại
+    assert ban_ghi_c in ket_qua_sau_c["can_xem_lai"]
+    # A vẫn ở nhóm Chắc chắn sau thao tác trên C
+    assert ban_ghi_a in ket_qua_sau_c["chac_chan"]
+    # A không bị chuyển lại Cần xem lại
+    assert ban_ghi_a not in ket_qua_sau_c["can_xem_lai"]
+    # A vẫn giữ cờ đã xác nhận
+    assert ban_ghi_a.da_xac_nhan is True
+    # A không bị gắn lại L10
+    assert ban_ghi_a.ly_do == []
+    # Số CCCD của A không bị đổi
+    assert ban_ghi_a.so_cccd == "001090000001"
+    # B vẫn ở Cần xem lại và vẫn mang L10
+    assert ban_ghi_b in ket_qua_sau_c["can_xem_lai"]
+    assert [ly_do["ma"] for ly_do in ban_ghi_b.ly_do] == ["L10"]
+
+
+# G8.11: sửa số CCCD của B thì L10 được gỡ và A đã xác nhận giữ nguyên
+def test_g8_11_l10_sua_so_cccd_b_go_l10_giu_nguyen_a_da_xac_nhan():
+    """Kiểm tra sửa số CCCD của B gỡ L10 khỏi B mà không đụng A đã xác nhận."""
+    # Bản ghi A trùng số CCCD với B
+    ban_ghi_a = _tao_ban_ghi_chac_chan_mau("anh_a.jpg", "001090000001")
+    # Bản ghi B trùng số CCCD với A
+    ban_ghi_b = _tao_ban_ghi_chac_chan_mau(
+        "anh_b.jpg", "001090000001", "Trần Văn Bình"
+    )
+    # Gắn L10 ban đầu cho A và B đúng theo tên file của nhau
+    for ban_ghi, ten_file_khac in (
+        (ban_ghi_a, ban_ghi_b.ten_file),
+        (ban_ghi_b, ban_ghi_a.ten_file),
+    ):
+        # Cả hai đang ở nhóm Cần xem lại
+        ban_ghi.trang_thai = "can_xem_lai"
+        # Chưa xác nhận
+        ban_ghi.da_xac_nhan = False
+        # Chỉ có lý do trùng số CCCD
+        ban_ghi.ly_do = [
+            tao_ly_do("L10", "so_cccd", f"Trùng số CCCD với ảnh {ten_file_khac}")
+        ]
+    # Kết quả ban đầu có A và B ở nhóm Cần xem lại
+    ket_qua = {
+        "chac_chan": [],
+        "can_xem_lai": [ban_ghi_a, ban_ghi_b],
+        "chua_ro": [],
+    }
+    # Xác nhận đúng cho A để A lên Chắc chắn
+    ket_qua_sau_a, da_xac_nhan = _xac_nhan_dung_trong_ket_qua(ket_qua, ban_ghi_a)
+    # Xác nhận A thành công
+    assert da_xac_nhan is True
+    # A đã ở Chắc chắn, không còn lý do
+    assert ban_ghi_a in ket_qua_sau_a["chac_chan"]
+    assert ban_ghi_a.da_xac_nhan is True
+    assert ban_ghi_a.ly_do == []
+    # B vẫn ở Cần xem lại kèm L10
+    assert ban_ghi_b in ket_qua_sau_a["can_xem_lai"]
+    assert [ly_do["ma"] for ly_do in ban_ghi_b.ly_do] == ["L10"]
+    # Người dùng sửa số CCCD của B thành số mới không trùng ai
+    ket_qua_sau_b, co_thay_doi = _ap_dung_form_can_xem_lai(
+        ket_qua_sau_a, ban_ghi_b, {"so_cccd": "001090000009"}
+    )
+    # Có thay đổi dữ liệu
+    assert co_thay_doi is True
+    # Số CCCD mới được ghi vào B
+    assert ban_ghi_b.so_cccd == "001090000009"
+    # B không còn lý do L10 vì hết trùng
+    assert "L10" not in {ly_do["ma"] for ly_do in ban_ghi_b.ly_do}
+    # B chỉ còn L12 do dữ liệu sửa tay chưa xác nhận
+    assert {ly_do["ma"] for ly_do in ban_ghi_b.ly_do} == {"L12"}
+    # B vẫn ở Cần xem lại, chưa lên Chắc chắn
+    assert ban_ghi_b in ket_qua_sau_b["can_xem_lai"]
+    assert ban_ghi_b not in ket_qua_sau_b["chac_chan"]
+    # A vẫn ở Chắc chắn sau khi B đổi số
+    assert ban_ghi_a in ket_qua_sau_b["chac_chan"]
+    # A vẫn giữ cờ xác nhận và không bị gắn lý do
+    assert ban_ghi_a.da_xac_nhan is True
+    assert ban_ghi_a.ly_do == []
+    # Số CCCD của A giữ nguyên
+    assert ban_ghi_a.so_cccd == "001090000001"
+
+
 # G8.11: AppTest tab Cần xem lại có ảnh, form 8 trường, tô vàng và nút thao tác
 def test_g8_11_tab_can_xem_lai_anh_form_to_vang_va_xac_nhan(mo_app, monkeypatch):
     """Kiểm tra luồng Lưu thay đổi và Xác nhận đúng trên giao diện AppTest."""
