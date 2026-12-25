@@ -15,7 +15,9 @@ Kết quả mong đợi: toàn bộ test pass.
 
 import base64
 import json
+import os
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +40,7 @@ from app.app import (
     _ap_dung_sua_bang_chac_chan,
     _chuyen_nhom_trong_ket_qua,
     _dam_bao_ma_ban_ghi,
+    _don_thu_muc_tam_cu,
     _hien_thi_anh_an_toan,
     _nhap_tay_ban_ghi_chua_ro,
     _tao_bang_chac_chan,
@@ -46,8 +49,9 @@ from app.app import (
     chuyen_nhom,
 )
 from core import pipeline
+from core.classifier import phan_loai, thu_thap_ly_do
 from core.models import BanGhi, tao_ly_do
-from config import MAU_NHOM
+from config import CAU_HINH, MAU_NHOM
 
 # Đường dẫn tới file giao diện cần kiểm thử
 DUONG_DAN_APP = str(Path(__file__).resolve().parents[1] / "app" / "app.py")
@@ -405,9 +409,11 @@ def test_g8_06_nut_trich_xuat_ton_tai_va_bi_khoa_khi_chua_co_anh(mo_app):
     # Không phát sinh lỗi khi dựng giao diện
     assert not at.exception
     # Có đúng một nút bắt đầu trích xuất và đang bị vô hiệu hóa
-    assert len(at.button) == 1
-    assert at.button[0].label == "Bắt đầu trích xuất"
-    assert at.button[0].disabled is True
+    # (sidebar có thêm nút Xóa tất cả nên lọc theo nhãn để không đếm nhầm)
+    ds_nut_bat_dau = [b for b in at.button if b.label == "Bắt đầu trích xuất"]
+    assert len(ds_nut_bat_dau) == 1
+    assert ds_nut_bat_dau[0].label == "Bắt đầu trích xuất"
+    assert ds_nut_bat_dau[0].disabled is True
     # Có đúng một thanh tiến độ đang ở 0% kèm dòng nhắc bắt đầu
     assert len(at.get("progress")) == 1
     thanh = at.get("progress")[0].proto
@@ -3047,10 +3053,11 @@ def test_g8_14_apptest_mo_dialog_phong_to_anh(mo_app, monkeypatch):
     at.run(timeout=30)
     # Không lỗi giao diện
     assert not at.exception
-    # Dialog có đúng một thanh trượt phóng to
-    assert len(at.slider) == 1
+    # Dialog có đúng một thanh trượt phóng to (sidebar có thêm thanh trượt ngưỡng OCR)
+    ds_thanh_truot_zoom = [s for s in at.slider if s.label == "Mức phóng to"]
+    assert len(ds_thanh_truot_zoom) == 1
     # Thanh trượt đúng nhãn, giá trị mặc định và giới hạn
-    thanh_truot = at.slider[0]
+    thanh_truot = ds_thanh_truot_zoom[0]
     # Kiểm tra các thuộc tính của thanh trượt
     assert thanh_truot.label == "Mức phóng to"
     assert thanh_truot.value == 1.5
@@ -3069,7 +3076,7 @@ def test_g8_14_apptest_mo_dialog_phong_to_anh(mo_app, monkeypatch):
     # Có chú thích tên ảnh trong dialog
     assert any("Ảnh: anh_zoom.png" in c.value for c in at.caption)
     # Kéo thanh trượt lên 2.5 rồi chạy lại, không được phát sinh lỗi
-    at.slider[0].set_value(2.5)
+    thanh_truot.set_value(2.5)
     # Chạy lại giao diện
     at.run(timeout=30)
     # Không lỗi giao diện
@@ -3138,3 +3145,358 @@ def test_g8_14_apptest_anh_hong_bao_nhe_va_khong_co_nut_phong_to(
     assert not [
         b for b in at.tabs[1].button if b.label == "Phóng to ảnh"
     ]
+
+
+# Tìm các nút trong sidebar theo đúng nhãn hiển thị
+def _tim_nut_sidebar(at, nhan):
+    """Trả danh sách nút trong sidebar có nhãn cần tìm."""
+    # Lọc theo nhãn để không phụ thuộc thứ tự nút
+    return [nut for nut in at.sidebar.button if nut.label == nhan]
+
+
+# G8.15: nút Xóa tất cả và làm lại có xác nhận 2 bước, giữ giá trị thanh trượt
+def test_g8_15_xoa_tat_ca_xac_nhan_huy_xoa_sach_va_giu_thanh_truot(
+    mo_app, monkeypatch
+):
+    """Kiểm tra hủy giữ dữ liệu, xác nhận xóa ảnh tạm/phiên và giữ thanh trượt."""
+    # Pipeline giả trả về một bản ghi Cần xem lại để có kết quả/thẻ/tab trên giao diện
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy đường dẫn ảnh tạm đầu vào
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Tạo bản ghi giả Cần xem lại gắn đúng tên file tạm
+        ban_ghi = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            nguon="ocr",
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+        )
+        # Trả đúng cấu trúc 3 nhóm
+        return {"chac_chan": [], "can_xem_lai": [ban_ghi], "chua_ro": []}
+
+    # Gắn pipeline giả trước khi mở app
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng
+    at = mo_app()
+    assert not at.exception
+    # Có đúng một nút xóa tất cả trong sidebar
+    assert len(_tim_nut_sidebar(at, "Xóa tất cả và làm lại")) == 1
+    # Chưa bấm xóa thì không hiện cảnh báo xác nhận
+    assert not any("không thể hoàn tác" in str(w.value) for w in at.warning)
+    # Đặt thanh trượt khác mặc định để kiểm tra giữ nguyên sau khi xóa
+    ds_slider = [s for s in at.sidebar.slider if s.label == "Độ khắt khe OCR"]
+    assert len(ds_slider) == 1
+    ds_slider[0].set_value(0.95)
+    # Chọn một ảnh hợp lệ
+    at.file_uploader[0].set_value([("anh.jpg", b"noi-dung-anh", "image/jpeg")])
+    at.run(timeout=30)
+    # Bấm Bắt đầu trích xuất để có kết quả và thẻ thống kê
+    [b for b in at.button if b.label == "Bắt đầu trích xuất"][0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    assert len(at.metric) == 3
+    # Ghi lại thư mục tạm và file ảnh tạm trên đĩa
+    thu_muc_tam = Path(at.session_state["thu_muc_tam"])
+    duong_dan_anh = Path(at.session_state["anh_tam"][0]["duong_dan_tam"])
+    assert thu_muc_tam.exists() and duong_dan_anh.exists()
+    assert at.session_state["ket_qua"] is not None
+    # Bước 1: bấm Xóa tất cả thì chỉ hiện xác nhận, chưa xóa gì
+    _tim_nut_sidebar(at, "Xóa tất cả và làm lại")[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Có cảnh báo và 2 nút xác nhận/hủy
+    assert any("không thể hoàn tác" in str(w.value) for w in at.warning)
+    assert len(_tim_nut_sidebar(at, "Xác nhận xóa tất cả")) == 1
+    assert len(_tim_nut_sidebar(at, "Hủy")) == 1
+    # Chưa xóa dữ liệu hay file tạm
+    assert thu_muc_tam.exists() and duong_dan_anh.exists()
+    assert len(at.session_state["anh_tam"]) == 1
+    assert at.session_state["ket_qua"] is not None
+    # Bấm Hủy thì cảnh báo biến mất, dữ liệu và thanh trượt giữ nguyên
+    _tim_nut_sidebar(at, "Hủy")[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    assert not any("không thể hoàn tác" in str(w.value) for w in at.warning)
+    assert thu_muc_tam.exists() and duong_dan_anh.exists()
+    assert len(at.session_state["anh_tam"]) == 1
+    assert at.session_state["nguong_tin_cay_ocr"] == 0.95
+    assert len(at.metric) == 3
+    # Bước 2: bấm Xóa tất cả rồi bấm Xác nhận xóa tất cả
+    _tim_nut_sidebar(at, "Xóa tất cả và làm lại")[0].click()
+    at.run(timeout=30)
+    _tim_nut_sidebar(at, "Xác nhận xóa tất cả")[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # File và thư mục ảnh tạm trên đĩa đã bị xóa
+    assert not thu_muc_tam.exists()
+    assert not duong_dan_anh.exists()
+    # Dữ liệu phiên bị xóa sạch: ảnh tạm, kết quả, thông báo, form, ô tải ảnh
+    assert at.session_state["anh_tam"] == []
+    assert at.session_state["thu_muc_tam"] is None
+    assert at.session_state["ket_qua"] is None
+    assert at.session_state["thay_anh_dang_mo"] is None
+    assert at.session_state["thong_bao_luu"] is None
+    assert at.session_state["thong_bao_xem_lai"] is None
+    assert at.session_state["thong_bao_chua_ro"] is None
+    assert "phieu_ban_form" not in list(at.session_state.keys())
+    assert [u.value for u in at.file_uploader] == [[]]
+    # Giao diện về trạng thái ban đầu, không còn thẻ/tab/cảnh báo xác nhận
+    assert len(at.metric) == 0
+    assert len(at.tabs) == 0
+    assert at.info[0].value == "Chưa chọn ảnh nào."
+    assert not any("không thể hoàn tác" in str(w.value) for w in at.warning)
+    assert len(_tim_nut_sidebar(at, "Xác nhận xóa tất cả")) == 0
+    # Thanh trượt độ khắt khe OCR giữ nguyên giá trị người dùng đang chọn
+    ds_slider_sau = [s for s in at.sidebar.slider if s.label == "Độ khắt khe OCR"]
+    assert len(ds_slider_sau) == 1
+    assert ds_slider_sau[0].value == 0.95
+
+
+# G8.15: chỉ dọn thư mục tạm cũ đúng tiền tố ứng dụng, cũ hơn 24 giờ
+def test_g8_15_don_thu_muc_tam_cu_dung_tien_to_va_do_tuoi(tmp_path):
+    """Kiểm tra xóa thư mục idscancheck_ cũ, giữ thư mục mới/lạ/phiên hiện tại."""
+    # Thư mục giả lập cũ 25 giờ, đúng tiền tố -> phải bị xóa
+    thu_muc_cu = tmp_path / "idscancheck_cu"
+    thu_muc_cu.mkdir()
+    # Có file ảnh giả bên trong để chắc xóa cả cây thư mục
+    (thu_muc_cu / "anh_tam.png").write_bytes(b"du-lieu-gia")
+    # Thư mục đúng tiền tố nhưng còn mới -> giữ lại
+    thu_muc_moi = tmp_path / "idscancheck_moi"
+    thu_muc_moi.mkdir()
+    # Thư mục đúng tiền tố nhưng là phiên đang chạy -> luôn giữ
+    thu_muc_hien_tai = tmp_path / "idscancheck_hien_tai"
+    thu_muc_hien_tai.mkdir()
+    # Thư mục không có tiền tố ứng dụng -> tuyệt đối không xóa
+    thu_muc_khac = tmp_path / "thu_muc_cua_ung_dung_khac"
+    thu_muc_khac.mkdir()
+    # File (không phải thư mục) trùng tiền tố -> không xóa
+    tep_trung_tien_to = tmp_path / "idscancheck_tep.txt"
+    tep_trung_tien_to.write_text("du-lieu-gia", encoding="utf-8")
+    # Đặt thời điểm sửa đổi cũ 25 giờ cho các mục cần thử
+    moc_cu = time.time() - 25 * 60 * 60
+    for duong_dan in (thu_muc_cu, thu_muc_hien_tai, thu_muc_khac, tep_trung_tien_to):
+        os.utime(duong_dan, (moc_cu, moc_cu))
+    # Gọi hàm dọn với thư mục gốc giả và bảo vệ phiên hiện tại
+    _don_thu_muc_tam_cu(
+        thu_muc_goc=tmp_path,
+        thoi_gian_giu_giay=24 * 60 * 60,
+        thu_muc_hien_tai=thu_muc_hien_tai,
+    )
+    # Thư mục cũ đúng tiền tố bị xóa cả file bên trong
+    assert not thu_muc_cu.exists()
+    # Thư mục mới, phiên hiện tại, thư mục lạ và file đều được giữ nguyên
+    assert thu_muc_moi.exists()
+    assert thu_muc_hien_tai.exists()
+    assert thu_muc_khac.exists()
+    assert tep_trung_tien_to.exists()
+
+
+# G8.15: khi mở ứng dụng sẽ tự dọn thư mục tạm cũ trong thư mục tạm hệ thống
+def test_g8_15_khoi_dong_ung_dung_tu_don_thu_muc_tam_cu(
+    mo_app, tmp_path, monkeypatch
+):
+    """Kiểm tra mở app lần đầu thì dọn thư mục cũ đúng tiền tố, giữ thư mục lạ."""
+    # Giả lập thư mục tạm hệ thống bằng tmp_path
+    import tempfile
+
+    # Thư mục cũ đúng tiền tố ứng dụng -> cần bị xóa khi app khởi động
+    thu_muc_cu = tmp_path / "idscancheck_cu"
+    thu_muc_cu.mkdir()
+    # Thư mục cũ nhưng không có tiền tố -> phải giữ
+    thu_muc_khac = tmp_path / "khong_phai_cua_app"
+    thu_muc_khac.mkdir()
+    # Đặt mtime cũ hơn 24 giờ
+    moc_cu = time.time() - 25 * 60 * 60
+    for duong_dan in (thu_muc_cu, thu_muc_khac):
+        os.utime(duong_dan, (moc_cu, moc_cu))
+    # Trỏ tempfile.gettempdir về thư mục giả trước khi mở app
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    # Mở ứng dụng
+    at = mo_app()
+    assert not at.exception
+    # Thư mục cũ đúng tiền tố đã bị dọn, thư mục lạ vẫn còn
+    assert not thu_muc_cu.exists()
+    assert thu_muc_khac.exists()
+
+
+# G8.16: CSS giao diện dùng chung màu nhóm, bo góc và giữ nguyên nội dung chính
+def test_g8_16_css_giao_dien_dung_mau_nhom_va_giu_noi_dung(mo_app):
+    """Kiểm tra CSS trang trí đủ màu/selector, có bo góc và tab theo vị trí."""
+    # Mở ứng dụng ở trạng thái ban đầu
+    at = mo_app()
+    assert not at.exception
+    # Gộp toàn bộ CSS/markdown đang hiển thị
+    css = "\n".join(str(khoi.value) for khoi in at.markdown)
+    # Ba màu nhóm lấy đúng từ MAU_NHOM và gắn đúng khóa 3 thẻ
+    for ma_nhom in ("chac_chan", "can_xem_lai", "chua_ro"):
+        assert MAU_NHOM[ma_nhom] in css
+        assert f"div.st-key-the_{ma_nhom}" in css
+    # Có bo góc, viền ô kéo thả và ẩn menu mặc định
+    assert "border-radius" in css
+    assert "stFileUploaderDropzone" in css
+    assert "#MainMenu" in css
+    # Tab trang trí theo vị trí (chỉ là trang trí, không ảnh hưởng logic)
+    assert 'button[data-baseweb="tab"]:nth-of-type(1)' in css
+    assert 'button[data-baseweb="tab"]:nth-of-type(2)' in css
+    assert 'button[data-baseweb="tab"]:nth-of-type(3)' in css
+    # Nội dung chính và 3 bước hướng dẫn vẫn giữ nguyên
+    assert at.title[0].value == "IDScanCheck"
+    assert any(
+        "Chắc chắn, Cần xem lại và Chưa rõ" in str(c.value)
+        for c in at.caption
+    )
+    assert any("### 1. Tải ảnh" in str(m.value) for m in at.markdown)
+    assert any("### 2. Kiểm tra kết quả" in str(m.value) for m in at.markdown)
+    assert any("### 3. Tải file Excel" in str(m.value) for m in at.markdown)
+
+
+# G8.17: thanh trượt ngưỡng tin cậy OCR ở sidebar đúng khoảng, mặc định và chú thích
+def test_g8_17_thanh_truot_nguong_ocr_dung_khoang_va_chu_thich(mo_app):
+    """Kiểm tra slider 0.5-0.95, mặc định 0.8, bước 0.05 và dòng chú thích."""
+    # Mở ứng dụng ở trạng thái ban đầu
+    at = mo_app()
+    assert not at.exception
+    # Tìm thanh trượt theo nhãn trong sidebar
+    ds_slider = [s for s in at.sidebar.slider if s.label == "Độ khắt khe OCR"]
+    assert len(ds_slider) == 1
+    thanh_truot = ds_slider[0]
+    # Kiểm tra khoảng, mặc định và bước nhảy đúng yêu cầu
+    assert thanh_truot.min == 0.5
+    assert thanh_truot.max == 0.95
+    assert thanh_truot.value == 0.8
+    assert thanh_truot.step == 0.05
+    # Dòng chú thích phạm vi áp dụng nằm dưới thanh trượt
+    assert any(
+        str(c.value)
+        == "Áp dụng cho lần trích xuất tiếp theo và các lần kiểm tra lại, không đổi kết quả đã có."
+        for c in at.caption
+    )
+
+
+# G8.17: giá trị thanh trượt truyền vào pipeline, đổi thanh trượt không tự chạy lại
+def test_g8_17_nguong_truyen_vao_pipeline_va_khong_doi_ket_qua_da_co(
+    mo_app, monkeypatch
+):
+    """Kiểm tra ngưỡng đang chọn được truyền vào pipeline và kết quả cũ không đổi."""
+    # Ghi lại các lần gọi pipeline để kiểm tra cấu hình nhận được
+    ds_lan_goi = []
+
+    # Pipeline giả ghi lại cấu hình và trả về một bản ghi Cần xem lại
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Ghi bản sao cấu hình và cờ AI của lần gọi
+        ds_lan_goi.append(
+            {
+                "cau_hinh": dict(cau_hinh) if isinstance(cau_hinh, dict) else None,
+                "dung_ai": dung_ai,
+            }
+        )
+        # Lấy danh sách đường dẫn
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Tạo bản ghi giả Cần xem lại
+        ban_ghi = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            nguon="ocr",
+            trang_thai="can_xem_lai",
+            ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+        )
+        # Trả kết quả 3 nhóm
+        return {"chac_chan": [], "can_xem_lai": [ban_ghi], "chua_ro": []}
+
+    # Gắn pipeline giả trước khi mở ứng dụng
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng
+    at = mo_app()
+    # Đặt ngưỡng 0.95 rồi chọn ảnh và chạy trích xuất
+    [s for s in at.sidebar.slider if s.label == "Độ khắt khe OCR"][0].set_value(0.95)
+    at.file_uploader[0].set_value([("anh.jpg", b"noi-dung-anh", "image/jpeg")])
+    at.run(timeout=30)
+    [b for b in at.button if b.label == "Bắt đầu trích xuất"][0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Pipeline chỉ chạy 1 lần với đúng ngưỡng 0.95 và luôn tắt AI
+    assert len(ds_lan_goi) == 1
+    assert ds_lan_goi[0]["cau_hinh"]["nguong_tin_cay_ocr"] == pytest.approx(0.95)
+    assert ds_lan_goi[0]["dung_ai"] is False
+    # Lưu kết quả hiện có, kiểm tra số liệu 3 thẻ trước khi đổi thanh trượt
+    ket_qua_truoc = at.session_state["ket_qua"]
+    assert [str(m.value) for m in at.metric] == ["0", "1", "0"]
+    # Kéo thanh trượt xuống 0.5 rồi chạy lại giao diện
+    [s for s in at.sidebar.slider if s.label == "Độ khắt khe OCR"][0].set_value(0.5)
+    at.run(timeout=30)
+    assert not at.exception
+    # Không tự chạy lại pipeline và không đổi kết quả đã có
+    assert len(ds_lan_goi) == 1
+    assert at.session_state["ket_qua"] is ket_qua_truoc
+    assert [str(m.value) for m in at.metric] == ["0", "1", "0"]
+
+
+# G8.17: ngưỡng OCR ảnh hưởng lý do L05 và phân loại khi kiểm tra lại
+def test_g8_17_nguong_ocr_anh_huong_l05_va_kiem_tra_lai():
+    """Ngưỡng cao sinh L05 cho OCR; cờ bat_ocr_tu_chac_chan=False vẫn giữ Cần xem lại."""
+    # Hàm tạo bản ghi OCR hợp lệ, độ tin cậy 0.85
+    def tao_ban_ghi_ocr():
+        return BanGhi(
+            ten_file="anh_ocr.jpg",
+            so_cccd="001090000001",
+            ho_ten="Nguyễn Văn An",
+            ngay_sinh="15/03/1990",
+            gioi_tinh="Nam",
+            que_quan="Hà Nội",
+            noi_thuong_tru="Số 1 đường Mẫu, Hà Nội",
+            ngay_cap="01/01/2021",
+            nguon="ocr",
+            do_tin_cay=0.85,
+            trang_thai="can_xem_lai",
+        )
+
+    # Ngưỡng 0.8 thấp hơn 0.85 nên không sinh L05
+    ban_ghi_thap = tao_ban_ghi_ocr()
+    ly_do_thap = thu_thap_ly_do(
+        ban_ghi_thap, cau_hinh={**CAU_HINH, "nguong_tin_cay_ocr": 0.8}
+    )
+    assert not any(ly_do["ma"] == "L05" for ly_do in ly_do_thap)
+    # Ngưỡng 0.95 cao hơn 0.85 nên sinh L05 cho các trường bắt buộc
+    ban_ghi_cao = tao_ban_ghi_ocr()
+    ly_do_cao = thu_thap_ly_do(
+        ban_ghi_cao, cau_hinh={**CAU_HINH, "nguong_tin_cay_ocr": 0.95}
+    )
+    assert any(ly_do["ma"] == "L05" for ly_do in ly_do_cao)
+    # Với cờ đã chốt bat_ocr_tu_chac_chan=False: OCR đạt ngưỡng vẫn Cần xem lại
+    ban_ghi_co_dinh = tao_ban_ghi_ocr()
+    cau_hinh_thap = {**CAU_HINH, "nguong_tin_cay_ocr": 0.5}
+    thu_thap_ly_do(ban_ghi_co_dinh, cau_hinh=cau_hinh_thap)
+    assert phan_loai(ban_ghi_co_dinh, cau_hinh=cau_hinh_thap) == "can_xem_lai"
+    # Khi bật thử cờ trong cấu hình truyền vào: ngưỡng thấp lên Chắc chắn
+    ban_ghi_mo = tao_ban_ghi_ocr()
+    cau_hinh_mo = {
+        **CAU_HINH,
+        "nguong_tin_cay_ocr": 0.8,
+        "bat_ocr_tu_chac_chan": True,
+    }
+    thu_thap_ly_do(ban_ghi_mo, cau_hinh=cau_hinh_mo)
+    assert phan_loai(ban_ghi_mo, cau_hinh=cau_hinh_mo) == "chac_chan"
+    # Cùng bản ghi nhưng ngưỡng cao 0.95 thì bị L05 và về Cần xem lại
+    ban_ghi_kho = tao_ban_ghi_ocr()
+    cau_hinh_kho = {
+        **CAU_HINH,
+        "nguong_tin_cay_ocr": 0.95,
+        "bat_ocr_tu_chac_chan": True,
+    }
+    thu_thap_ly_do(ban_ghi_kho, cau_hinh=cau_hinh_kho)
+    assert phan_loai(ban_ghi_kho, cau_hinh=cau_hinh_kho) == "can_xem_lai"
+    # Kiểm tra lại qua app dùng đúng ngưỡng truyền vào: sửa form với ngưỡng 0.95 sinh L05
+    ban_ghi_sua = tao_ban_ghi_ocr()
+    ket_qua = {"chac_chan": [], "can_xem_lai": [ban_ghi_sua], "chua_ro": []}
+    ket_qua_moi, co_doi = _ap_dung_form_can_xem_lai(
+        ket_qua,
+        ban_ghi_sua,
+        {"ho_ten": "Nguyễn Văn Bình"},
+        cau_hinh={**CAU_HINH, "nguong_tin_cay_ocr": 0.95},
+    )
+    assert co_doi is True
+    assert any(ly_do["ma"] == "L05" for ly_do in ban_ghi_sua.ly_do)
+    # Bản ghi vẫn ở nhóm Cần xem lại do còn lý do
+    assert ban_ghi_sua in ket_qua_moi["can_xem_lai"]

@@ -1,8 +1,9 @@
-# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.10)
+# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.17)
 # Import thư viện chuẩn để dọn thư mục tạm và xử lý đường dẫn
 import atexit
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 # Import pandas để tạo bảng dữ liệu cho st.data_editor
@@ -18,6 +19,7 @@ from config import (
     DUNG_LUONG_TOI_DA_BYTE,
     DUNG_LUONG_TOI_DA_MB,
     MAU_NHOM,
+    NGUONG_TIN_CAY_OCR,
     TEN_NHOM,
 )
 
@@ -53,6 +55,18 @@ KHOA_THONG_BAO_XEM_LAI = "thong_bao_xem_lai"
 KHOA_THONG_BAO_CHUA_RO = "thong_bao_chua_ro"
 # Khóa lưu mã bản ghi Chưa rõ đang mở khu vực thay ảnh khác
 KHOA_THAY_ANH_DANG_MO = "thay_anh_dang_mo"
+# G8.17: khóa lưu giá trị thanh trượt ngưỡng tin cậy OCR ở sidebar
+KHOA_NGUONG_TIN_CAY = "nguong_tin_cay_ocr"
+# G8.15: khóa đánh dấu đang chờ người dùng xác nhận xóa tất cả
+KHOA_CHO_XOA_TAT_CA = "cho_xoa_tat_ca"
+# G8.15: khóa yêu cầu dọn sạch dữ liệu phiên ở đầu lần chạy kế tiếp
+KHOA_XOA_SACH_PHIEN = "xoa_sach_phien"
+# G8.15: khóa đánh dấu đã dọn thư mục tạm cũ một lần trong phiên
+KHOA_DA_DON_TAM_CU = "da_don_tam_cu"
+# Tiền tố đúng của thư mục tạm do ứng dụng tạo trong thư mục tạm hệ thống
+TIEN_TO_THU_MUC_TAM = "idscancheck_"
+# Giữ thư mục tạm cũ tối đa 24 giờ trước khi dọn khi ứng dụng khởi động
+THOI_GIAN_GIU_TAM_CU = 24 * 60 * 60
 
 # Danh sách 3 nhóm kết quả hợp lệ theo đúng thứ tự hiển thị
 NHOM_HOP_LE = ("chac_chan", "can_xem_lai", "chua_ro")
@@ -164,20 +178,282 @@ def _xoa_thu_muc(duong_dan):
         shutil.rmtree(duong_dan, ignore_errors=True)
 
 
+# Dọn thư mục tạm cũ của chính ứng dụng khi khởi động (G8.15)
+def _don_thu_muc_tam_cu(
+    thu_muc_goc=None,
+    thoi_gian_giu_giay=THOI_GIAN_GIU_TAM_CU,
+    thu_muc_hien_tai=None,
+):
+    """Chỉ xóa thư mục đúng tiền tố ứng dụng, cũ hơn 24 giờ, không phải phiên hiện tại."""
+    # Xác định thư mục tạm hệ thống cần quét
+    goc = Path(str(thu_muc_goc or tempfile.gettempdir()))
+    # Không có thư mục gốc thì dừng an toàn
+    if not goc.is_dir():
+        # Kết thúc sớm
+        return
+    # Lấy đường dẫn tuyệt đối của thư mục phiên đang chạy để bảo vệ
+    hien_tai = None
+    # Chỉ xử lý khi có thông tin thư mục phiên
+    if thu_muc_hien_tai:
+        # Bọc lỗi để app không sập khi đường dẫn lạ
+        try:
+            # Chuẩn hóa đường dẫn phiên hiện tại
+            hien_tai = Path(str(thu_muc_hien_tai)).resolve()
+        # Đường dẫn lỗi thì coi như không có phiên cần bảo vệ
+        except OSError:
+            # Giữ giá trị rỗng an toàn
+            hien_tai = None
+    # Lấy mốc thời gian hiện tại để tính tuổi thư mục
+    bay_gio = time.time()
+    # Đọc danh sách mục trong thư mục tạm hệ thống, lỗi quyền thì bỏ qua
+    try:
+        # Chuyển sang danh sách để duyệt ổn định
+        cac_muc = list(goc.iterdir())
+    # Không đọc được thư mục hệ thống thì dừng an toàn
+    except OSError:
+        # Kết thúc sớm
+        return
+    # Duyệt từng mục con trực tiếp của thư mục tạm hệ thống
+    for muc in cac_muc:
+        # Chỉ xét thư mục có đúng tiền tố do ứng dụng tạo
+        if not muc.name.startswith(TIEN_TO_THU_MUC_TAM):
+            # Bỏ qua mọi thư mục khác
+            continue
+        # Bỏ qua liên kết tượng trưng và mục không phải thư mục
+        if muc.is_symlink() or not muc.is_dir():
+            # Không đụng mục không an toàn
+            continue
+        # Chuẩn hóa đường dẫn ứng viên để so sánh an toàn
+        try:
+            # Lấy đường dẫn tuyệt đối của thư mục ứng viên
+            duong_dan = muc.resolve()
+        # Đường dẫn lỗi thì bỏ qua
+        except OSError:
+            # Sang mục kế tiếp
+            continue
+        # Không xóa thư mục của phiên đang chạy hoặc có quan hệ cha-con với nó
+        if hien_tai is not None and (
+            duong_dan == hien_tai
+            or hien_tai in duong_dan.parents
+            or duong_dan in hien_tai.parents
+        ):
+            # Bảo vệ thư mục phiên hiện tại
+            continue
+        # Lấy thời điểm sửa đổi gần nhất của thư mục
+        try:
+            # Đọc mtime an toàn
+            thoi_diem_sua = muc.stat().st_mtime
+        # Không đọc được thông tin thì bỏ qua
+        except OSError:
+            # Sang mục kế tiếp
+            continue
+        # Chỉ xóa thư mục đã cũ hơn thời gian giữ quy định
+        if bay_gio - thoi_diem_sua <= float(thoi_gian_giu_giay):
+            # Thư mục còn mới thì giữ lại
+            continue
+        # Xóa thư mục cũ của đúng ứng dụng, bỏ qua lỗi để không làm sập app
+        _xoa_thu_muc(duong_dan)
+
+
 # Tạo hoặc lấy lại thư mục tạm của phiên hiện tại
 def _lay_thu_muc_tam():
     # Lấy thư mục tạm đã tạo trước đó trong phiên (nếu có)
     thu_muc = st.session_state.get(KHOA_THU_MUC_TAM)
     # Tạo mới nếu chưa có hoặc thư mục cũ không còn tồn tại
     if not thu_muc or not Path(thu_muc).is_dir():
-        # Tạo thư mục tạm ngoài thư mục dự án, tên có tiền tố dễ nhận biết
-        thu_muc = tempfile.mkdtemp(prefix="idscancheck_")
+        # Tạo thư mục tạm ngoài thư mục dự án, tên có đúng tiền tố dễ nhận biết
+        thu_muc = tempfile.mkdtemp(prefix=TIEN_TO_THU_MUC_TAM)
         # Lưu đường dẫn vào phiên để các lần rerun dùng lại
         st.session_state[KHOA_THU_MUC_TAM] = thu_muc
         # Tự động xóa thư mục tạm khi tắt tiến trình Streamlit
         atexit.register(_xoa_thu_muc, thu_muc)
     # Trả về đường dẫn thư mục tạm đang dùng
     return thu_muc
+
+
+# Lấy cấu hình hiện tại kèm ngưỡng tin cậy OCR đang chọn ở sidebar (G8.17)
+def _lay_cau_hinh_hien_tai():
+    """Trả bản sao CAU_HINH với 'nguong_tin_cay_ocr' theo thanh trượt."""
+    # Sao chép cấu hình gốc để không làm thay đổi CAU_HINH dùng chung
+    cau_hinh = dict(CAU_HINH)
+    # Đọc giá trị thanh trượt đang lưu trong phiên
+    try:
+        # Ép về số thực an toàn
+        nguong = float(
+            st.session_state.get(KHOA_NGUONG_TIN_CAY, NGUONG_TIN_CAY_OCR)
+        )
+    # Giá trị hỏng thì quay về mặc định trong config
+    except (TypeError, ValueError):
+        # Dùng ngưỡng mặc định của dự án
+        nguong = float(NGUONG_TIN_CAY_OCR)
+    # Giới hạn trong đúng khoảng cho phép của thanh trượt
+    nguong = max(0.5, min(0.95, nguong))
+    # Ghi ngưỡng đang chọn vào bản sao cấu hình
+    cau_hinh["nguong_tin_cay_ocr"] = nguong
+    # Trả cấu hình hiệu lực cho lần xử lý/kiểm tra kế tiếp
+    return cau_hinh
+
+
+# Xóa ảnh tạm trên ổ đĩa và đánh dấu dọn sạch dữ liệu phiên, giữ thanh trượt (G8.15)
+def _thuc_hien_xoa_tat_ca():
+    """Xóa thư mục tạm của phiên và chuẩn bị xóa dữ liệu trong session_state."""
+    # Lấy thư mục tạm hiện tại của phiên
+    thu_muc_tam = st.session_state.get(KHOA_THU_MUC_TAM)
+    # Xóa cả thư mục tạm lẫn mọi ảnh bên trong (kể cả ảnh đã thay thế)
+    _xoa_thu_muc(thu_muc_tam)
+    # Đánh dấu lần chạy kế tiếp cần dọn sạch các khóa dữ liệu trong phiên
+    st.session_state[KHOA_XOA_SACH_PHIEN] = True
+    # Đóng trạng thái chờ xác nhận
+    st.session_state[KHOA_CHO_XOA_TAT_CA] = False
+
+
+# Làm nhạt một màu hex bằng cách trộn với màu trắng để tạo nền cùng tông (G8.16)
+def _lam_nhat_mau(mau_hex, ty_le_trang=0.88):
+    """Trả mã màu hex nhạt hơn dùng làm nền cho thẻ/thành phần giao diện."""
+    # Bỏ dấu # và khoảng trắng để chỉ còn 6 ký tự hex
+    chuoi = str(mau_hex or "").strip().lstrip("#")
+    # Màu sai định dạng thì trả nền xám rất nhạt an toàn
+    if len(chuoi) != 6:
+        # Màu nền trung tính khi config lỗi
+        return "#F2F4F7"
+    # Thử tách 3 kênh đỏ, xanh lá, xanh dương từ 6 ký tự hex
+    try:
+        # Đổi từng cặp hex sang số nguyên 0..255
+        do, xanh_la, xanh_duong = (
+            int(chuoi[0:2], 16),
+            int(chuoi[2:4], 16),
+            int(chuoi[4:6], 16),
+        )
+    # Chuỗi không phải hex hợp lệ thì dùng nền trung tính
+    except ValueError:
+        # Màu nền an toàn
+        return "#F2F4F7"
+    # Giới hạn tỷ lệ pha trắng trong khoảng 0..1
+    ty_le = max(0.0, min(1.0, float(ty_le_trang)))
+    # Trộn từng kênh màu về phía trắng (255) theo tỷ lệ
+    do_moi = round(do + (255 - do) * ty_le)
+    xanh_la_moi = round(xanh_la + (255 - xanh_la) * ty_le)
+    xanh_duong_moi = round(xanh_duong + (255 - xanh_duong) * ty_le)
+    # Ghép lại thành mã màu hex 6 ký tự
+    return f"#{do_moi:02X}{xanh_la_moi:02X}{xanh_duong_moi:02X}"
+
+
+# Sinh toàn bộ CSS trang trí giao diện, dùng chung màu nhóm từ MAU_NHOM (G8.16)
+def _tao_css_giao_dien():
+    """Trả đoạn <style> gọn gàng cho nút, thẻ, tab và khoảng cách trang."""
+    # Lấy đúng màu 3 nhóm từ config để thống nhất thẻ, tab và nhãn
+    mau_chac_chan = MAU_NHOM["chac_chan"]
+    mau_can_xem_lai = MAU_NHOM["can_xem_lai"]
+    mau_chua_ro = MAU_NHOM["chua_ro"]
+    # Tạo nền nhạt cùng tông cho từng thẻ thống kê
+    nen_chac_chan = _lam_nhat_mau(mau_chac_chan)
+    nen_can_xem_lai = _lam_nhat_mau(mau_can_xem_lai)
+    nen_chua_ro = _lam_nhat_mau(mau_chua_ro)
+    # Trả CSS dạng chuỗi; các quy tắc theo vị trí tab chỉ là trang trí
+    return f"""
+    <style>
+    /* Giới hạn bề ngang và giảm khoảng trống thừa của trang */
+    .block-container {{
+        max-width: 1080px;
+        padding-top: 2.2rem;
+        padding-bottom: 2.5rem;
+    }}
+    /* Ba bước hướng dẫn đầu trang thành 3 thẻ nhỏ gọn, dễ quét mắt */
+    div.st-key-gioi_thieu_buoc [data-testid="stColumn"] > div {{
+        border: 1px solid #E3ECF7;
+        border-radius: 0.75rem;
+        background-color: #F8FBFF;
+        padding: 0.8rem 0.95rem;
+        height: 100%;
+    }}
+    div.st-key-gioi_thieu_buoc h3 {{
+        font-size: 1.05rem;
+        margin-bottom: 0.25rem;
+    }}
+    /* Nút bấm và nút tải file bo góc, chữ đậm vừa phải */
+    .stButton > button,
+    .stDownloadButton > button {{
+        border-radius: 0.6rem;
+        font-weight: 600;
+    }}
+    /* Ô kéo thả ảnh bo góc, viền nét đứt dịu mắt */
+    [data-testid="stFileUploaderDropzone"] {{
+        border-radius: 0.75rem;
+        border: 1.5px dashed #B7CCE3;
+        background-color: #F7FAFF;
+    }}
+    /* Khung cảnh báo, thông tin và bảng dữ liệu bo góc nhẹ */
+    [data-testid="stAlert"],
+    [data-testid="stDataFrame"],
+    [data-testid="stDataEditor"] {{
+        border-radius: 0.7rem;
+    }}
+    /* Ảnh xem trước bo góc nhẹ cho gọn giao diện */
+    [data-testid="stImage"] img {{
+        border-radius: 0.5rem;
+    }}
+    /* Thẻ Chắc chắn: viền trái và chữ/số theo màu xanh lá của nhóm */
+    div.st-key-the_chac_chan {{
+        border-left: 5px solid {mau_chac_chan};
+        background-color: {nen_chac_chan};
+        border-radius: 0.75rem;
+        padding: 0.5rem 0.75rem;
+    }}
+    div.st-key-the_chac_chan [data-testid="stMetricValue"],
+    div.st-key-the_chac_chan [data-testid="stMetricLabel"] {{
+        color: {mau_chac_chan};
+    }}
+    /* Thẻ Cần xem lại: viền trái và chữ/số theo màu vàng cam của nhóm */
+    div.st-key-the_can_xem_lai {{
+        border-left: 5px solid {mau_can_xem_lai};
+        background-color: {nen_can_xem_lai};
+        border-radius: 0.75rem;
+        padding: 0.5rem 0.75rem;
+    }}
+    div.st-key-the_can_xem_lai [data-testid="stMetricValue"],
+    div.st-key-the_can_xem_lai [data-testid="stMetricLabel"] {{
+        color: {mau_can_xem_lai};
+    }}
+    /* Thẻ Chưa rõ: viền trái và chữ/số theo màu đỏ của nhóm */
+    div.st-key-the_chua_ro {{
+        border-left: 5px solid {mau_chua_ro};
+        background-color: {nen_chua_ro};
+        border-radius: 0.75rem;
+        padding: 0.5rem 0.75rem;
+    }}
+    div.st-key-the_chua_ro [data-testid="stMetricValue"],
+    div.st-key-the_chua_ro [data-testid="stMetricLabel"] {{
+        color: {mau_chua_ro};
+    }}
+    /* Tab 3 nhóm: bo góc và tô màu theo vị trí 1-2-3 (chỉ trang trí) */
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"] {{
+        border-radius: 0.6rem 0.6rem 0 0;
+        font-weight: 600;
+    }}
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(1) {{
+        color: {mau_chac_chan};
+    }}
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(2) {{
+        color: {mau_can_xem_lai};
+    }}
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(3) {{
+        color: {mau_chua_ro};
+    }}
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(1)[aria-selected="true"] {{
+        border-bottom: 3px solid {mau_chac_chan};
+    }}
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(2)[aria-selected="true"] {{
+        border-bottom: 3px solid {mau_can_xem_lai};
+    }}
+    div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(3)[aria-selected="true"] {{
+        border-bottom: 3px solid {mau_chua_ro};
+    }}
+    /* Ẩn menu mặc định (ba chấm) ở góc trên bên phải */
+    #MainMenu {{
+        visibility: hidden;
+    }}
+    </style>
+    """
 
 
 # Đổi số byte sang chuỗi MB dễ đọc (2 chữ số thập phân)
@@ -1358,6 +1634,8 @@ def _thuc_hien_thay_anh(
     cau_hinh=None,
 ):
     """Trả (thành công, kết quả mới, ds_anh_tam mới, bản ghi mới, lỗi)."""
+    # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
     # Chưa chọn file thì báo và giữ nguyên dữ liệu cũ
     if tep_moi is None:
         # Trả lỗi thân thiện
@@ -1455,8 +1733,10 @@ def _thuc_hien_thay_anh(
         )
     # Chạy lại pipeline cho đúng ảnh mới
     try:
-        # Xử lý một ảnh mới, luôn tắt AI theo yêu cầu
-        ket_qua_moi_anh = process_nhieu([str(duong_dan_moi)], dung_ai=False)
+        # Xử lý một ảnh mới theo ngưỡng hiện tại, luôn tắt AI theo yêu cầu
+        ket_qua_moi_anh = process_nhieu(
+            [str(duong_dan_moi)], cau_hinh=cau_hinh_dung, dung_ai=False
+        )
     # Pipeline lỗi bất ngờ thì xóa file mới, giữ dữ liệu cũ
     except Exception:
         # Xóa file tạm mới vừa ghi
@@ -1513,7 +1793,7 @@ def _thuc_hien_thay_anh(
         pass
     # Thay bản ghi cũ bằng bản ghi mới, đồng bộ L10 và phân loại lại
     ket_qua_moi, da_thay = _thay_ban_ghi_trong_ket_qua(
-        ket_qua, ban_ghi_cu, ban_ghi_moi, cau_hinh
+        ket_qua, ban_ghi_cu, ban_ghi_moi, cau_hinh_dung
     )
     # Không thay được thì xóa file mới và giữ dữ liệu cũ
     if not da_thay:
@@ -1590,8 +1870,12 @@ def _thuc_hien_thay_anh(
 
 
 # Hiển thị 1 bản ghi Cần xem lại: ảnh trái, lý do vàng và form 8 trường bên phải
-def _hien_thi_can_xem_lai(ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_anh_tam):
+def _hien_thi_can_xem_lai(
+    ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_anh_tam, cau_hinh=None
+):
     """Vẽ từng bản ghi Cần xem lại kèm nút Lưu thay đổi và Xác nhận đúng."""
+    # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
     # Duyệt từng bản ghi cần xem lại
     for ban_ghi in ds_can_xem_lai:
         # Lấy mã định danh bền vững của bản ghi
@@ -1706,9 +1990,9 @@ def _hien_thi_can_xem_lai(ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_an
             if bam_luu:
                 # Bọc lỗi bất ngờ để giao diện không sập
                 try:
-                    # Áp dụng dữ liệu form, kiểm tra lại và phân loại
+                    # Áp dụng dữ liệu form, kiểm tra lại và phân loại theo ngưỡng hiện tại
                     ket_qua_moi, co_thay_doi = _ap_dung_form_can_xem_lai(
-                        ket_qua, ban_ghi, gia_tri_form, CAU_HINH
+                        ket_qua, ban_ghi, gia_tri_form, cau_hinh_dung
                     )
                 # Lỗi bất ngờ thì báo câu thân thiện, không lưu dở dang
                 except Exception:
@@ -1742,7 +2026,7 @@ def _hien_thi_can_xem_lai(ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_an
                     ket_qua_moi, da_xac_nhan = _xac_nhan_dung_trong_ket_qua(
                         ket_qua,
                         ban_ghi,
-                        cau_hinh=CAU_HINH,
+                        cau_hinh=cau_hinh_dung,
                         gia_tri_form=gia_tri_form,
                     )
                 # Lỗi bất ngờ thì báo thân thiện, giữ dữ liệu cũ
@@ -1777,11 +2061,15 @@ def _hien_thi_can_xem_lai(ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_an
 
 
 # Hiển thị 1 bản ghi Chưa rõ: ảnh, lý do, nhập tay và thay ảnh khác
-def _hien_thi_chua_ro(ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam):
+def _hien_thi_chua_ro(
+    ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam, cau_hinh=None
+):
     """Vẽ từng bản ghi Chưa rõ kèm form nhập tay và khu vực thay ảnh khác."""
-    # Lấy danh sách trường bắt buộc từ cấu hình
+    # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
+    # Lấy danh sách trường bắt buộc từ cấu hình hiện tại
     ds_truong_bat_buoc = list(
-        CAU_HINH.get("truong_bat_buoc") or ("so_cccd", "ho_ten", "ngay_sinh")
+        cau_hinh_dung.get("truong_bat_buoc") or ("so_cccd", "ho_ten", "ngay_sinh")
     )
     # Duyệt từng bản ghi chưa rõ
     for ban_ghi in ds_chua_ro:
@@ -1848,9 +2136,9 @@ def _hien_thi_chua_ro(ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam):
             if bam_nhap_tay:
                 # Bọc lỗi bất ngờ để giao diện không sập
                 try:
-                    # Ghi dữ liệu nhập tay, chạy lại kiểm tra theo G7
+                    # Ghi dữ liệu nhập tay, chạy lại kiểm tra theo ngưỡng hiện tại
                     ket_qua_moi = _nhap_tay_ban_ghi_chua_ro(
-                        ket_qua, ban_ghi, gia_tri_nhap, CAU_HINH
+                        ket_qua, ban_ghi, gia_tri_nhap, cau_hinh_dung
                     )
                 # Lỗi bất ngờ thì báo thân thiện, không lưu dở dang
                 except Exception:
@@ -1947,7 +2235,7 @@ def _hien_thi_chua_ro(ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam):
                             tep_thay,
                             ds_anh_tam,
                             st.session_state.get(KHOA_THU_MUC_TAM),
-                            CAU_HINH,
+                            cau_hinh_dung,
                         )
                     # Lỗi bất ngờ thì giữ nguyên dữ liệu cũ
                     except Exception:
@@ -1997,7 +2285,9 @@ def _hien_thi_chua_ro(ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam):
 
 
 # Hiển thị tổng kết, thẻ thống kê và thông báo dễ hiểu sau khi xử lý ảnh
-def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
+def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
+    # Dùng cấu hình hiệu lực truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
+    cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
     # Bỏ qua nếu kết quả không đúng kiểu từ điển
     if not isinstance(ket_qua, dict):
         return
@@ -2023,28 +2313,7 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
         f"Cần xem lại {len(ds_can_xem_lai)}, Chưa rõ {len(ds_chua_ro)}."
     )
     # --- G8.08: Thẻ thống kê 3 nhóm ở đầu trang kết quả ---
-    # Màu chữ và số của từng thẻ lấy trực tiếp từ MAU_NHOM trong config.py
-    css_the_thong_ke = f"""
-    <style>
-    /* Thẻ Chắc chắn: màu xanh lá */
-    div.st-key-the_chac_chan [data-testid="stMetricValue"],
-    div.st-key-the_chac_chan [data-testid="stMetricLabel"] {{
-        color: {MAU_NHOM["chac_chan"]};
-    }}
-    /* Thẻ Cần xem lại: màu vàng cam */
-    div.st-key-the_can_xem_lai [data-testid="stMetricValue"],
-    div.st-key-the_can_xem_lai [data-testid="stMetricLabel"] {{
-        color: {MAU_NHOM["can_xem_lai"]};
-    }}
-    /* Thẻ Chưa rõ: màu đỏ */
-    div.st-key-the_chua_ro [data-testid="stMetricValue"],
-    div.st-key-the_chua_ro [data-testid="stMetricLabel"] {{
-        color: {MAU_NHOM["chua_ro"]};
-    }}
-    </style>
-    """
-    # Chèn đoạn CSS nhỏ để tô màu đúng 3 thẻ theo từng nhóm
-    st.markdown(css_the_thong_ke, unsafe_allow_html=True)
+    # Màu 3 thẻ đã được đặt trong CSS chung _tao_css_giao_dien theo MAU_NHOM
     # Chia trang kết quả thành 3 cột bằng nhau cho 3 thẻ thống kê
     cot_the_chac_chan, cot_the_can_xem_lai, cot_the_chua_ro = st.columns(3)
     # Thẻ thống kê nhóm Chắc chắn (màu xanh lá)
@@ -2136,9 +2405,9 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
             ):
                 # Bọc xử lý để lỗi bất ngờ không làm sập giao diện
                 try:
-                    # Áp dụng các dòng đã sửa, kiểm tra lại và phân loại lại theo G7
+                    # Áp dụng các dòng đã sửa, kiểm tra lại và phân loại lại theo ngưỡng hiện tại
                     ket_qua_moi, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
-                        ket_qua, bang_da_sua, bang_ma, cau_hinh=CAU_HINH
+                        ket_qua, bang_da_sua, bang_ma, cau_hinh=cau_hinh_dung
                     )
                 # Có lỗi bất ngờ thì báo câu thân thiện, không lưu dữ liệu dở dang
                 except Exception:
@@ -2171,7 +2440,12 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
         else:
             # Hiển thị từng bản ghi: ảnh trái, lý do vàng và form 8 trường phải
             _hien_thi_can_xem_lai(
-                ket_qua, ds_can_xem_lai, bang_ma, bang_ten_file, ds_anh_tam
+                ket_qua,
+                ds_can_xem_lai,
+                bang_ma,
+                bang_ten_file,
+                ds_anh_tam,
+                cau_hinh=cau_hinh_dung,
             )
     # Nội dung tab Chưa rõ
     with tab_chua_ro:
@@ -2184,7 +2458,12 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam):
         else:
             # Hiển thị từng bản ghi: ảnh, lý do, nhập tay và thay ảnh khác
             _hien_thi_chua_ro(
-                ket_qua, ds_chua_ro, bang_ma, bang_ten_file, ds_anh_tam
+                ket_qua,
+                ds_chua_ro,
+                bang_ma,
+                bang_ten_file,
+                ds_anh_tam,
+                cau_hinh=cau_hinh_dung,
             )
 
 
@@ -2307,23 +2586,87 @@ def _chay_giao_dien():
         layout="centered",  # Bố cục gọn ở giữa màn hình
     )
 
-    # Chèn đoạn CSS nhỏ để bo góc nút bấm và ẩn menu mặc định
-    st.markdown(
-        """
-        <style>
-        /* Bo góc các nút bấm và nút tải file */
-        .stButton > button,
-        .stDownloadButton > button {
-            border-radius: 0.5rem;
-        }
-        /* Ẩn menu mặc định (ba chấm) ở góc trên bên phải */
-        #MainMenu {
-            visibility: hidden;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,  # Cho phép Streamlit hiểu đoạn HTML/CSS này
-    )
+    # G8.15: vừa xác nhận xóa tất cả thì dọn sạch phiên nhưng giữ thanh trượt
+    if st.session_state.get(KHOA_XOA_SACH_PHIEN):
+        # Duyệt bản sao danh sách khóa để xóa an toàn trong lúc lặp
+        for khoa in list(st.session_state.keys()):
+            # Giữ nguyên giá trị thanh trượt ngưỡng OCR người dùng đang chọn
+            if khoa == KHOA_NGUONG_TIN_CAY:
+                # Bỏ qua không xóa khóa thanh trượt
+                continue
+            # Giữ cờ đã dọn thư mục tạm cũ để không quét lại lần nữa
+            if khoa == KHOA_DA_DON_TAM_CU:
+                # Bỏ qua không xóa cờ dọn dẹp
+                continue
+            # Xóa ảnh, ảnh tạm, kết quả, form, thông báo và ô tải ảnh
+            st.session_state.pop(khoa, None)
+
+    # G8.15: dọn thư mục tạm cũ của chính ứng dụng khi mở phiên mới
+    if not st.session_state.get(KHOA_DA_DON_TAM_CU):
+        # Chỉ quét thư mục tạm hệ thống, bỏ qua thư mục của phiên đang chạy
+        _don_thu_muc_tam_cu(
+            thu_muc_hien_tai=st.session_state.get(KHOA_THU_MUC_TAM)
+        )
+        # Ghi nhận đã dọn một lần cho phiên này
+        st.session_state[KHOA_DA_DON_TAM_CU] = True
+
+    # G8.16: chèn CSS dùng chung, màu 3 nhóm lấy từ MAU_NHOM
+    st.markdown(_tao_css_giao_dien(), unsafe_allow_html=True)
+
+    # G8.17 + G8.15: sidebar gồm thanh trượt ngưỡng OCR và nút xóa tất cả
+    with st.sidebar:
+        # Tiêu đề nhóm thiết lập trong sidebar
+        st.markdown("### ⚙️ Cài đặt")
+        # Thanh trượt chỉnh ngưỡng tin cậy OCR từ 0.5 đến 0.95, mặc định 0.8
+        st.slider(
+            "Độ khắt khe OCR",
+            min_value=0.5,
+            max_value=0.95,
+            value=float(NGUONG_TIN_CAY_OCR),
+            step=0.05,
+            key=KHOA_NGUONG_TIN_CAY,
+            help="Kéo cao thì nhiều dữ liệu OCR bị xếp vào Cần xem lại hơn.",
+        )
+        # Chú thích rõ phạm vi áp dụng của thanh trượt
+        st.caption(
+            "Áp dụng cho lần trích xuất tiếp theo và các lần kiểm tra lại, không đổi kết quả đã có."
+        )
+        # Đường kẻ ngăn phần thiết lập với nút xóa
+        st.divider()
+        # Nút mở bước xác nhận thay vì xóa ngay
+        if st.button("Xóa tất cả và làm lại", key="nut_xoa_tat_ca", width="stretch"):
+            # Bật trạng thái chờ xác nhận xóa
+            st.session_state[KHOA_CHO_XOA_TAT_CA] = True
+        # Chỉ hiện cảnh báo và 2 lựa chọn khi đang chờ xác nhận
+        if st.session_state.get(KHOA_CHO_XOA_TAT_CA):
+            # Cảnh báo rõ thao tác không thể hoàn tác
+            st.warning(
+                "Bạn có chắc muốn xóa toàn bộ ảnh tạm và kết quả không? Thao tác này không thể hoàn tác."
+            )
+            # Nút xác nhận xóa thật sự
+            if st.button(
+                "Xác nhận xóa tất cả",
+                key="nut_xac_nhan_xoa_tat_ca",
+                type="primary",
+                width="stretch",
+            ):
+                # Xóa thư mục tạm trên ổ đĩa và đánh dấu dọn sạch phiên
+                _thuc_hien_xoa_tat_ca()
+                # Chạy lại để giao diện về trạng thái ban đầu, giữ thanh trượt
+                st.rerun()
+            # Nút hủy để giữ nguyên dữ liệu
+            if st.button("Hủy", key="nut_huy_xoa_tat_ca", width="stretch"):
+                # Tắt trạng thái chờ xác nhận
+                st.session_state[KHOA_CHO_XOA_TAT_CA] = False
+                # Chạy lại để ẩn cảnh báo
+                st.rerun()
+        # Ghi rõ trên giao diện việc dọn ảnh tạm còn sót khi đóng trình duyệt giữa chừng
+        st.caption(
+            "Ảnh tạm còn lại khi đóng trình duyệt giữa chừng sẽ được tự dọn khi mở lại ứng dụng sau 24 giờ."
+        )
+
+    # Lấy cấu hình hiệu lực theo thanh trượt ngưỡng OCR đang chọn
+    cau_hinh_hien_tai = _lay_cau_hinh_hien_tai()
 
     # Hiển thị tiêu đề chính của ứng dụng
     st.title("IDScanCheck")
@@ -2333,29 +2676,31 @@ def _chay_giao_dien():
         "Kiểm tra và phân loại ảnh CCCD thành 3 nhóm: Chắc chắn, Cần xem lại và Chưa rõ."
     )
 
-    # Chia phần hướng dẫn thành 3 cột bằng nhau
-    cot_1, cot_2, cot_3 = st.columns(3)
+    # Gom 3 bước hướng dẫn vào khung trang trí gọn gàng ở đầu trang
+    with st.container(key="gioi_thieu_buoc"):
+        # Chia phần hướng dẫn thành 3 cột bằng nhau
+        cot_1, cot_2, cot_3 = st.columns(3)
 
-    # Cột 1: hướng dẫn bước tải ảnh
-    with cot_1:
-        # Tiêu đề của bước 1
-        st.markdown("### 1. Tải ảnh")
-        # Mô tả ngắn cách thực hiện bước 1
-        st.write("Kéo thả hoặc chọn ảnh CCCD cần kiểm tra.")
+        # Cột 1: hướng dẫn bước tải ảnh
+        with cot_1:
+            # Tiêu đề của bước 1
+            st.markdown("### 1. Tải ảnh")
+            # Mô tả ngắn cách thực hiện bước 1
+            st.write("Kéo thả hoặc chọn ảnh CCCD cần kiểm tra.")
 
-    # Cột 2: hướng dẫn bước kiểm tra kết quả
-    with cot_2:
-        # Tiêu đề của bước 2
-        st.markdown("### 2. Kiểm tra kết quả")
-        # Mô tả ngắn cách thực hiện bước 2
-        st.write("Xem lại từng nhóm và sửa dữ liệu nếu cần.")
+        # Cột 2: hướng dẫn bước kiểm tra kết quả
+        with cot_2:
+            # Tiêu đề của bước 2
+            st.markdown("### 2. Kiểm tra kết quả")
+            # Mô tả ngắn cách thực hiện bước 2
+            st.write("Xem lại từng nhóm và sửa dữ liệu nếu cần.")
 
-    # Cột 3: hướng dẫn bước tải file Excel
-    with cot_3:
-        # Tiêu đề của bước 3
-        st.markdown("### 3. Tải file Excel")
-        # Mô tả ngắn cách thực hiện bước 3
-        st.write("Xuất kết quả đã kiểm tra ra file Excel.")
+        # Cột 3: hướng dẫn bước tải file Excel
+        with cot_3:
+            # Tiêu đề của bước 3
+            st.markdown("### 3. Tải file Excel")
+            # Mô tả ngắn cách thực hiện bước 3
+            st.write("Xuất kết quả đã kiểm tra ra file Excel.")
 
     # Đường kẻ ngăn phần hướng dẫn với khu vực tải ảnh
     st.divider()
@@ -2467,9 +2812,12 @@ def _chay_giao_dien():
 
         # Bọc lời gọi pipeline để lỗi bất ngờ không làm sập ứng dụng
         try:
-            # Xử lý tuần tự danh sách ảnh tạm; bỏ trống dung_ai để dùng mặc định False
+            # Xử lý tuần tự danh sách ảnh tạm theo ngưỡng OCR hiện tại, tắt AI
             ket_qua_moi = process_nhieu(
-                ds_duong_dan_xu_ly, callback_tien_do=_cap_nhat_tien_do
+                ds_duong_dan_xu_ly,
+                callback_tien_do=_cap_nhat_tien_do,
+                cau_hinh=cau_hinh_hien_tai,
+                dung_ai=False,
             )
             # Kiểm tra kết quả trả về đúng cấu trúc từ điển
             if not isinstance(ket_qua_moi, dict):
@@ -2496,8 +2844,10 @@ def _chay_giao_dien():
     # Hiển thị tổng kết và hướng dẫn thân thiện nếu đã có kết quả cho danh sách hiện tại
     ket_qua_hien_tai = st.session_state.get(KHOA_KET_QUA)
     if isinstance(ket_qua_hien_tai, dict) and tong_so_anh > 0:
-        # Gọi hàm hiển thị kết quả (G8.06) kèm thông báo dễ hiểu (G8.07)
-        _hien_thi_ket_qua(ket_qua_hien_tai, ds_anh_tam)
+        # Gọi hàm hiển thị kết quả kèm ngưỡng OCR hiện tại cho các lần kiểm tra lại
+        _hien_thi_ket_qua(
+            ket_qua_hien_tai, ds_anh_tam, cau_hinh=cau_hinh_hien_tai
+        )
 
 
 # Chỉ chạy giao diện khi Streamlit thực thi file này như chương trình chính
