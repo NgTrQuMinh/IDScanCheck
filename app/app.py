@@ -1,9 +1,13 @@
-# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.17)
-# Import thư viện chuẩn để dọn thư mục tạm và xử lý đường dẫn
+# app/app.py - Giao diện Streamlit của IDScanCheck (G8.01–G8.17, G9.06–G9.07)
+# Import thư viện chuẩn để dọn thư mục tạm, băm dấu vân tay và xử lý đường dẫn
 import atexit
+import hashlib
+import json
 import shutil
 import tempfile
 import time
+# Lấy mốc thời gian để đặt tên file tải xuống theo ngày giờ
+from datetime import datetime
 from pathlib import Path
 
 # Import pandas để tạo bảng dữ liệu cho st.data_editor
@@ -25,6 +29,14 @@ from config import (
 
 # Dùng đúng hàm phân loại, thu thập lý do và kiểm tra số CCCD của G7
 from core.classifier import phan_loai, thu_thap_ly_do
+
+# Dùng hàm tạo nội dung Excel/CSV trong bộ nhớ cho nút tải xuống của G9.06–G9.07
+from core.exporter import (
+    _loc_danh_sach,
+    _tao_dong_csv,
+    tao_bytes_csv,
+    tao_bytes_excel,
+)
 
 # Dùng mẫu LyDo chuẩn của G7 khi cần thêm lý do L10 cho bản ghi
 from core.models import tao_ly_do
@@ -63,10 +75,42 @@ KHOA_CHO_XOA_TAT_CA = "cho_xoa_tat_ca"
 KHOA_XOA_SACH_PHIEN = "xoa_sach_phien"
 # G8.15: khóa đánh dấu đã dọn thư mục tạm cũ một lần trong phiên
 KHOA_DA_DON_TAM_CU = "da_don_tam_cu"
+# G9.06: khóa lưu lựa chọn nhóm muốn xuất trên giao diện
+KHOA_PHAM_VI_XUAT = "pham_vi_xuat"
+# G9.07: khóa lưu trạng thái checkbox xác nhận khi file còn bản ghi nghi ngờ
+KHOA_XAC_NHAN_XUAT = "xac_nhan_xuat"
+# G9.07: khóa lưu dấu vân tay dữ liệu/phạm vi để tự bỏ tick khi có thay đổi
+KHOA_DAU_VAN_TAY_XUAT = "dau_van_tay_xuat"
 # Tiền tố đúng của thư mục tạm do ứng dụng tạo trong thư mục tạm hệ thống
 TIEN_TO_THU_MUC_TAM = "idscancheck_"
 # Giữ thư mục tạm cũ tối đa 24 giờ trước khi dọn khi ứng dụng khởi động
 THOI_GIAN_GIU_TAM_CU = 24 * 60 * 60
+
+# Các khóa nội bộ cho phạm vi xuất kết quả (G9.06–G9.07)
+PHAM_VI_XUAT_TAT_CA = "tat_ca"
+PHAM_VI_XUAT_CHAC_CHAN = "chac_chan"
+PHAM_VI_XUAT_CAN_XEM_LAI = "can_xem_lai"
+PHAM_VI_XUAT_CHUA_RO = "chua_ro"
+# Nhãn tiếng Việt của 4 lựa chọn phạm vi, giữ đúng thứ tự hiển thị
+CAC_LUA_CHON_PHAM_VI_XUAT = (
+    (PHAM_VI_XUAT_TAT_CA, "Tất cả các nhóm"),
+    (PHAM_VI_XUAT_CHAC_CHAN, f"Chỉ {TEN_NHOM['chac_chan']}"),
+    (PHAM_VI_XUAT_CAN_XEM_LAI, f"Chỉ {TEN_NHOM['can_xem_lai']}"),
+    (PHAM_VI_XUAT_CHUA_RO, f"Chỉ {TEN_NHOM['chua_ro']}"),
+)
+# Ánh xạ khóa phạm vi -> nhãn hiển thị
+NHAN_PHAM_VI_XUAT = {
+    khoa: nhan for khoa, nhan in CAC_LUA_CHON_PHAM_VI_XUAT
+}
+# Ánh xạ ngược nhãn hiển thị -> khóa phạm vi
+KHOA_PHAM_VI_XUAT_THEO_NHAN = {
+    nhan: khoa for khoa, nhan in CAC_LUA_CHON_PHAM_VI_XUAT
+}
+# Kiểu MIME cho 2 nút tải file trên giao diện
+MIME_FILE_EXCEL = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
+MIME_FILE_CSV = "text/csv"
 
 # Danh sách 3 nhóm kết quả hợp lệ theo đúng thứ tự hiển thị
 NHOM_HOP_LE = ("chac_chan", "can_xem_lai", "chua_ro")
@@ -581,6 +625,10 @@ def _xoa_ket_qua_xu_ly():
     st.session_state[KHOA_THONG_BAO_XEM_LAI] = None
     st.session_state[KHOA_THONG_BAO_CHUA_RO] = None
     st.session_state[KHOA_THAY_ANH_DANG_MO] = None
+    # Đặt lại phạm vi xuất về mặc định và bỏ xác nhận tải của kết quả cũ
+    st.session_state[KHOA_PHAM_VI_XUAT] = NHAN_PHAM_VI_XUAT[PHAM_VI_XUAT_TAT_CA]
+    st.session_state[KHOA_XAC_NHAN_XUAT] = False
+    st.session_state[KHOA_DAU_VAN_TAY_XUAT] = None
     # Tăng phiên bản bảng để bảng sửa không giữ dữ liệu cũ
     _tang_phien_ban_bang()
 
@@ -2284,6 +2332,347 @@ def _hien_thi_chua_ro(
                         st.rerun()
 
 
+# Lấy danh sách bản ghi hợp lệ của một nhóm để tính phạm vi xuất
+def _lay_ds_nhom_xuat(ket_qua, nhom):
+    """Trả list bản ghi của nhóm; kết quả sai kiểu hoặc nhóm thiếu coi như rỗng."""
+    # Kết quả không phải từ điển thì không có bản ghi để xuất
+    if not isinstance(ket_qua, dict):
+        # Trả danh sách rỗng an toàn
+        return []
+    # Lấy giá trị nhóm theo khóa
+    ds_nhom = ket_qua.get(nhom)
+    # Chỉ chấp nhận list/tuple để tránh lặp ký tự của chuỗi
+    if isinstance(ds_nhom, (list, tuple)):
+        # Sao chép thành list mới, không sửa dữ liệu gốc
+        return list(ds_nhom)
+    # Giá trị thiếu hoặc sai kiểu coi như nhóm rỗng
+    return []
+
+
+# Chuẩn hóa lựa chọn phạm vi xuất: nhận cả khóa nội bộ lẫn nhãn hiển thị
+def _chuan_hoa_pham_vi_xuat(lua_chon):
+    """Trả khóa phạm vi hợp lệ; giá trị lạ mặc định là xuất tất cả các nhóm."""
+    # Đã là khóa nội bộ hợp lệ thì giữ nguyên
+    if lua_chon in NHAN_PHAM_VI_XUAT:
+        # Trả đúng khóa phạm vi
+        return lua_chon
+    # Thử đổi từ nhãn hiển thị trên radio sang khóa nội bộ
+    if lua_chon in KHOA_PHAM_VI_XUAT_THEO_NHAN:
+        # Trả khóa tương ứng với nhãn đã chọn
+        return KHOA_PHAM_VI_XUAT_THEO_NHAN[lua_chon]
+    # Giá trị không nhận diện được thì xuất tất cả
+    return PHAM_VI_XUAT_TAT_CA
+
+
+# Tính dữ liệu thực sự được xuất và các số lượng dùng cho cảnh báo/xác nhận
+def _tao_thong_tin_xuat(ket_qua, lua_chon):
+    """Trả dict gồm 3 danh sách sẽ xuất, cờ cần xác nhận và số bản ghi ngoài phạm vi."""
+    # Đổi lựa chọn về đúng một trong 4 khóa phạm vi
+    pham_vi = _chuan_hoa_pham_vi_xuat(lua_chon)
+    # Lấy đủ danh sách gốc của cả 3 nhóm để tính cả phần nằm ngoài phạm vi
+    ds_chac_chan = _lay_ds_nhom_xuat(ket_qua, "chac_chan")
+    ds_can_xem_lai = _lay_ds_nhom_xuat(ket_qua, "can_xem_lai")
+    ds_chua_ro = _lay_ds_nhom_xuat(ket_qua, "chua_ro")
+    # Mặc định xuất cả 3 nhóm khi chọn tất cả
+    xuat_chac_chan = ds_chac_chan
+    xuat_can_xem_lai = ds_can_xem_lai
+    xuat_chua_ro = ds_chua_ro
+    # Chỉ xuất Chắc chắn khi người dùng chọn riêng nhóm này
+    if pham_vi == PHAM_VI_XUAT_CHAC_CHAN:
+        # Hai nhóm còn lại để trống
+        xuat_can_xem_lai, xuat_chua_ro = [], []
+    # Chỉ xuất Cần xem lại khi người dùng chọn riêng nhóm này
+    elif pham_vi == PHAM_VI_XUAT_CAN_XEM_LAI:
+        # Hai nhóm còn lại để trống
+        xuat_chac_chan, xuat_chua_ro = [], []
+    # Chỉ xuất Chưa rõ khi người dùng chọn riêng nhóm này
+    elif pham_vi == PHAM_VI_XUAT_CHUA_RO:
+        # Hai nhóm còn lại để trống
+        xuat_chac_chan, xuat_can_xem_lai = [], []
+    # Số bản ghi nghi ngờ thực sự nằm trong file sắp xuất
+    so_can_xem_lai = len(xuat_can_xem_lai)
+    so_chua_ro = len(xuat_chua_ro)
+    # Tổng số bản ghi sẽ nằm trong file
+    tong_xuat = len(xuat_chac_chan) + so_can_xem_lai + so_chua_ro
+    # Trả đầy đủ thông tin để giao diện và kiểm thử dùng chung
+    return {
+        # Khóa phạm vi đã chuẩn hóa
+        "pham_vi": pham_vi,
+        # 3 danh sách bản ghi sẽ xuất
+        "chac_chan": xuat_chac_chan,
+        "can_xem_lai": xuat_can_xem_lai,
+        "chua_ro": xuat_chua_ro,
+        # Có ít nhất một bản ghi để tải hay chưa
+        "co_du_lieu": tong_xuat > 0,
+        # Số bản ghi Cần xem lại/Chưa rõ thực sự nằm trong file
+        "so_can_xem_lai": so_can_xem_lai,
+        "so_chua_ro": so_chua_ro,
+        # Số bản ghi nghi ngờ ở nhóm khác, không nằm trong file
+        "so_can_xem_lai_ngoai": len(ds_can_xem_lai) - so_can_xem_lai,
+        "so_chua_ro_ngoai": len(ds_chua_ro) - so_chua_ro,
+        # Chỉ cần xác nhận khi chính dữ liệu xuất còn bản ghi nghi ngờ
+        "can_xac_nhan": (so_can_xem_lai + so_chua_ro) > 0,
+    }
+
+
+# Tạo đoạn mô tả số bản ghi Cần xem lại/Chưa rõ để ghép vào câu thông báo
+def _mo_ta_nhom_nghi_ngo(so_can_xem_lai, so_chua_ro):
+    """Trả chuỗi như 'Cần xem lại (1), Chưa rõ (2)' bỏ qua nhóm có số lượng 0."""
+    # Danh sách từng phần mô tả nhóm có số lượng dương
+    ds_phan = []
+    # Thêm nhóm Cần xem lại nếu có bản ghi
+    if so_can_xem_lai > 0:
+        # Ghi tên nhóm tiếng Việt kèm số lượng trong ngoặc
+        ds_phan.append(f"{TEN_NHOM['can_xem_lai']} ({so_can_xem_lai})")
+    # Thêm nhóm Chưa rõ nếu có bản ghi
+    if so_chua_ro > 0:
+        # Ghi tên nhóm tiếng Việt kèm số lượng trong ngoặc
+        ds_phan.append(f"{TEN_NHOM['chua_ro']} ({so_chua_ro})")
+    # Nối các phần bằng dấu phẩy
+    return ", ".join(ds_phan)
+
+
+# Tạo câu cảnh báo khi dữ liệu sắp tải còn bản ghi Cần xem lại/Chưa rõ
+def _tao_cau_canh_bao_xuat(thong_tin):
+    """Trả câu cảnh báo tiếng Việt; rỗng nếu không cần xác nhận."""
+    # Không có bản ghi nghi ngờ trong file thì không cần cảnh báo
+    if not thong_tin.get("can_xac_nhan"):
+        # Trả chuỗi rỗng để nơi gọi bỏ qua
+        return ""
+    # Mô tả các nhóm nghi ngờ thực sự nằm trong file
+    mo_ta = _mo_ta_nhom_nghi_ngo(
+        int(thong_tin.get("so_can_xem_lai", 0) or 0),
+        int(thong_tin.get("so_chua_ro", 0) or 0),
+    )
+    # Ghép câu cảnh báo rõ nhóm, số lượng và lời nhắc kiểm tra
+    return (
+        f"File sắp tải còn bản ghi chưa kiểm tra xong: {mo_ta}. "
+        "Hãy kiểm tra kỹ trước khi tải."
+    )
+
+
+# Tạo câu nhắc nhẹ khi nhóm khác còn bản ghi nghi ngờ nhưng không nằm trong file
+def _tao_cau_nhac_ngoai_pham_vi(thong_tin):
+    """Trả câu nhắc nhẹ; rỗng nếu không còn bản ghi nghi ngờ ngoài phạm vi xuất."""
+    # Số bản ghi Cần xem lại nằm ngoài phạm vi đã chọn
+    so_can_xem_lai = int(thong_tin.get("so_can_xem_lai_ngoai", 0) or 0)
+    # Số bản ghi Chưa rõ nằm ngoài phạm vi đã chọn
+    so_chua_ro = int(thong_tin.get("so_chua_ro_ngoai", 0) or 0)
+    # Không có bản ghi nghi ngờ nào bị loại khỏi file thì không cần nhắc
+    if so_can_xem_lai <= 0 and so_chua_ro <= 0:
+        # Trả chuỗi rỗng để nơi gọi bỏ qua
+        return ""
+    # Mô tả các nhóm nghi ngờ ở ngoài phạm vi xuất
+    mo_ta = _mo_ta_nhom_nghi_ngo(so_can_xem_lai, so_chua_ro)
+    # Ghép câu nhắc nhẹ, không chặn thao tác tải
+    return (
+        "Lưu ý: vẫn còn bản ghi ở nhóm khác không nằm trong phạm vi xuất: "
+        f"{mo_ta}."
+    )
+
+
+# Tạo dấu vân tay ổn định của phạm vi và toàn bộ dữ liệu kết quả
+def _tao_dau_van_tay_xuat(ket_qua, lua_chon, bang_ten_goc=None):
+    """Trả chuỗi băm để tự bỏ tick xác nhận khi đổi phạm vi hoặc đổi dữ liệu."""
+    # Dấu vân tay bắt đầu bằng phạm vi đang chọn
+    ds_phan = [_chuan_hoa_pham_vi_xuat(lua_chon)]
+    # Băm riêng từng nhóm để đổi dữ liệu hay chuyển nhóm đều làm đổi dấu vân tay
+    for nhom in NHOM_HOP_LE:
+        # Lấy danh sách bản ghi hiện tại của nhóm và bỏ phần tử không hợp lệ
+        ds_nhom = _loc_danh_sach(_lay_ds_nhom_xuat(ket_qua, nhom))
+        # Dựng từng dòng CSV thuần Python để không phụ thuộc bước tạo file tải
+        cac_dong = [
+            _tao_dong_csv(
+                ban_ghi,
+                bang_ten_goc=bang_ten_goc,
+                ten_nhom_mac_dinh=TEN_NHOM.get(nhom, ""),
+            )
+            for ban_ghi in ds_nhom
+        ]
+        # Chuyển về JSON ổn định thay vì phụ thuộc thứ tự khóa của dict
+        noi_dung = json.dumps(
+            cac_dong,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        # Ghi tên nhóm kèm mã băm SHA-256 của nội dung
+        ds_phan.append(f"{nhom}:{hashlib.sha256(noi_dung).hexdigest()}")
+    # Nối các phần bằng ký tự phân tách cố định
+    return "|".join(ds_phan)
+
+
+# Tạo tên file tải xuống dạng ket_qua_YYYYMMDD_HHMMSS.<đuôi>
+def _tao_ten_file_tai(duoi_file=".xlsx", moc_thoi_gian=None):
+    """Trả tên file kèm ngày giờ; dùng chung mốc thời gian cho Excel và CSV."""
+    # Chuẩn hóa đuôi file luôn bắt đầu bằng dấu chấm
+    duoi = str(duoi_file or ".xlsx")
+    # Thêm dấu chấm nếu nơi gọi chỉ truyền "xlsx" hoặc "csv"
+    if not duoi.startswith("."):
+        # Đổi thành ".xlsx"/".csv"
+        duoi = "." + duoi
+    # Dùng mốc thời gian truyền vào hoặc lấy ngày giờ hiện tại đến từng giây
+    moc = moc_thoi_gian or datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Ghép tên file đúng mẫu ket_qua_20261221_1530... kèm đuôi
+    return f"ket_qua_{moc}{duoi}"
+
+
+# Tạo nội dung file tải xuống (Excel hoặc CSV) theo đúng phạm vi đã chọn
+def _tao_du_lieu_tai(ket_qua, lua_chon, loai_file, bang_ten_goc=None):
+    """Trả bytes file cần tải; lỗi được ném lên để giao diện báo thân thiện."""
+    # Tính danh sách bản ghi thực sự nằm trong file theo phạm vi
+    thong_tin = _tao_thong_tin_xuat(ket_qua, lua_chon)
+    # Tạo file Excel 4 sheet trong bộ nhớ, sheet nhóm không chọn sẽ trống
+    if loai_file == "excel":
+        # Gọi bộ tạo workbook trong bộ nhớ, không ghi đĩa
+        return tao_bytes_excel(
+            thong_tin["chac_chan"],
+            thong_tin["can_xem_lai"],
+            thong_tin["chua_ro"],
+            bang_ten_goc=bang_ten_goc,
+        )
+    # Tạo file CSV UTF-8-SIG, dấu ; từ các bản ghi của phạm vi đã chọn
+    if loai_file == "csv":
+        # Ghép 3 nhóm theo thứ tự Chắc chắn, Cần xem lại, Chưa rõ
+        ds_xuat = (
+            list(thong_tin["chac_chan"])
+            + list(thong_tin["can_xem_lai"])
+            + list(thong_tin["chua_ro"])
+        )
+        # Gọi bộ tạo CSV trong bộ nhớ, không ghi đĩa
+        return tao_bytes_csv(ds_xuat, bang_ten_goc=bang_ten_goc)
+    # Loại file lạ là lỗi lập trình, không cho rơi xuống nhánh không xác định
+    raise ValueError("loai_file_khong_hop_le")
+
+
+# Hiển thị khu vực xuất kết quả: chọn phạm vi, cảnh báo/xác nhận và 2 nút tải
+def _hien_thi_khu_vuc_xuat(ket_qua, bang_ten_file):
+    """Hiển thị G9.06 (tải Excel/CSV) và G9.07 (cảnh báo, xác nhận, chọn nhóm)."""
+    # Tiêu đề rõ cho khu vực tải file
+    st.subheader("Xuất kết quả")
+    # Danh sách nhãn hiển thị của các phạm vi xuất
+    ds_nhan_pham_vi = [nhan for _, nhan in CAC_LUA_CHON_PHAM_VI_XUAT]
+    # Cho người dùng chọn xuất tất cả hoặc chỉ một nhóm
+    nhan_da_chon = st.radio(
+        "Nhóm muốn xuất",
+        ds_nhan_pham_vi,
+        key=KHOA_PHAM_VI_XUAT,
+        horizontal=True,
+        help="Chọn tất cả hoặc chỉ một nhóm để đưa vào file tải xuống.",
+    )
+    # Đổi nhãn đang chọn về khóa phạm vi nội bộ
+    pham_vi = _chuan_hoa_pham_vi_xuat(nhan_da_chon)
+    # Tính dữ liệu thực xuất, cảnh báo và phần còn ngoài phạm vi
+    thong_tin = _tao_thong_tin_xuat(ket_qua, pham_vi)
+    # Tính dấu vân tay mới của phạm vi + toàn bộ dữ liệu
+    dau_van_tay_moi = _tao_dau_van_tay_xuat(ket_qua, pham_vi, bang_ten_file)
+    # Đổi phạm vi hoặc đổi dữ liệu thì tự bỏ tick xác nhận cũ
+    if st.session_state.get(KHOA_DAU_VAN_TAY_XUAT) != dau_van_tay_moi:
+        # Ghi nhận dấu vân tay mới
+        st.session_state[KHOA_DAU_VAN_TAY_XUAT] = dau_van_tay_moi
+        # Đặt lại checkbox xác nhận về chưa tick
+        st.session_state[KHOA_XAC_NHAN_XUAT] = False
+    # Phạm vi đang chọn không có bản ghi nào thì báo rõ
+    if not thong_tin["co_du_lieu"]:
+        # Báo chưa có dữ liệu để tải trong phạm vi này
+        st.info("Chưa có bản ghi nào trong phạm vi đã chọn để xuất.")
+    # Mặc định được tải khi không cần xác nhận
+    da_xac_nhan = True
+    # Chỉ cảnh báo và bắt xác nhận trên chính dữ liệu sẽ xuất (G9.07)
+    if thong_tin["can_xac_nhan"]:
+        # Hiện cảnh báo rõ nhóm và số bản ghi còn nghi ngờ
+        st.warning(_tao_cau_canh_bao_xuat(thong_tin))
+        # Bắt người dùng tick xác nhận trước khi bật nút tải
+        da_xac_nhan = st.checkbox(
+            "Tôi đã kiểm tra các bản ghi cần xem lại hoặc chưa rõ "
+            "và vẫn muốn tải file.",
+            key=KHOA_XAC_NHAN_XUAT,
+        )
+    # Nếu nhóm khác còn bản ghi nghi ngờ ngoài phạm vi thì nhắc nhẹ, không chặn
+    cau_nhac = _tao_cau_nhac_ngoai_pham_vi(thong_tin)
+    # Chỉ hiện dòng nhắc khi thực sự có bản ghi nghi ngờ bị loại khỏi file
+    if cau_nhac:
+        # Dòng chữ nhỏ, không phải cảnh báo chặn tải
+        st.caption(cau_nhac)
+    # Dùng chung một mốc thời gian cho tên file Excel và CSV
+    moc_tai = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Tên file Excel và CSV theo đúng mẫu kèm ngày giờ
+    ten_file_excel = _tao_ten_file_tai(".xlsx", moc_tai)
+    ten_file_csv = _tao_ten_file_tai(".csv", moc_tai)
+    # Chỉ được tải khi có dữ liệu và (không cần xác nhận hoặc đã tick xác nhận)
+    duoc_tai = bool(thong_tin["co_du_lieu"] and da_xac_nhan)
+    # Nội dung file mặc định rỗng khi chưa được phép tải
+    du_lieu_excel = b""
+    du_lieu_csv = b""
+    # Cờ ghi nhận lỗi tạo từng loại file để báo thân thiện
+    loi_excel = False
+    loi_csv = False
+    # Chỉ tạo nội dung file trong bộ nhớ khi đủ điều kiện tải
+    if duoc_tai:
+        # Thử tạo file Excel, lỗi thì không làm sập giao diện
+        try:
+            # Tạo bytes .xlsx theo phạm vi đã chọn
+            du_lieu_excel = _tao_du_lieu_tai(
+                ket_qua, pham_vi, "excel", bang_ten_file
+            )
+        # Ghi nhận lỗi tạo file Excel
+        except Exception:
+            # Đánh dấu lỗi để báo và khóa nút Excel
+            loi_excel = True
+        # Thử tạo file CSV, lỗi thì không làm sập giao diện
+        try:
+            # Tạo bytes .csv theo phạm vi đã chọn
+            du_lieu_csv = _tao_du_lieu_tai(
+                ket_qua, pham_vi, "csv", bang_ten_file
+            )
+        # Ghi nhận lỗi tạo file CSV
+        except Exception:
+            # Đánh dấu lỗi để báo và khóa nút CSV
+            loi_csv = True
+    # Nút bị khóa khi chưa đủ điều kiện hoặc tạo file thất bại
+    khoa_nut_excel = (not duoc_tai) or loi_excel
+    # Nút CSV cũng bị khóa theo cùng điều kiện
+    khoa_nut_csv = (not duoc_tai) or loi_csv
+    # Chia 2 cột cho nút tải Excel và nút tải CSV
+    cot_tai_excel, cot_tai_csv = st.columns(2)
+    # Cột trái: nút tải Excel
+    with cot_tai_excel:
+        # Nút tải workbook .xlsx trong bộ nhớ, không ghi file rác vào output/
+        st.download_button(
+            "Tải file Excel",
+            data=du_lieu_excel,
+            file_name=ten_file_excel,
+            mime=MIME_FILE_EXCEL,
+            key="nut_tai_excel",
+            disabled=khoa_nut_excel,
+            width="stretch",
+        )
+        # Có lỗi tạo file thì báo câu thân thiện, không lộ chi tiết kỹ thuật
+        if loi_excel:
+            # Báo người dùng thử lại
+            st.error("Có lỗi khi tạo file Excel để tải, hãy thử lại.")
+    # Cột phải: nút tải CSV kèm dòng lưu ý giới hạn khi mở bằng Excel
+    with cot_tai_csv:
+        # Nút tải CSV UTF-8-SIG, dấu ; trong bộ nhớ
+        st.download_button(
+            "Tải file CSV",
+            data=du_lieu_csv,
+            file_name=ten_file_csv,
+            mime=MIME_FILE_CSV,
+            key="nut_tai_csv",
+            disabled=khoa_nut_csv,
+            width="stretch",
+        )
+        # Dòng lưu ý bắt buộc dưới nút tải CSV
+        st.caption(
+            "CSV dùng để nhập vào phần mềm khác. Mở trực tiếp bằng Excel có thể "
+            "mất số 0 đầu của số CCCD, nên dùng file Excel nếu cần xem."
+        )
+        # Có lỗi tạo file thì báo câu thân thiện, không lộ chi tiết kỹ thuật
+        if loi_csv:
+            # Báo người dùng thử lại
+            st.error("Có lỗi khi tạo file CSV để tải, hãy thử lại.")
+
+
 # Hiển thị tổng kết, thẻ thống kê và thông báo dễ hiểu sau khi xử lý ảnh
 def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
     # Dùng cấu hình hiệu lực truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
@@ -2334,6 +2723,8 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
         with st.container(key="the_chua_ro"):
             # Hiển thị nhãn nhóm và số lượng bản ghi trong nhóm
             st.metric(TEN_NHOM["chua_ro"], len(ds_chua_ro))
+    # --- G9.06–G9.07: khu vực chọn phạm vi, cảnh báo/xác nhận và nút tải file ---
+    _hien_thi_khu_vuc_xuat(ket_qua, bang_ten_file)
     # --- G8.09: Tạo 3 tab theo nhóm, tên tab kèm số lượng ---
     # Mỗi tab lấy số lượng từ danh sách kết quả trong session_state
     tab_chac_chan, tab_can_xem_lai, tab_chua_ro = st.tabs(
@@ -2695,12 +3086,12 @@ def _chay_giao_dien():
             # Mô tả ngắn cách thực hiện bước 2
             st.write("Xem lại từng nhóm và sửa dữ liệu nếu cần.")
 
-        # Cột 3: hướng dẫn bước tải file Excel
+        # Cột 3: hướng dẫn bước tải file Excel hoặc CSV
         with cot_3:
             # Tiêu đề của bước 3
-            st.markdown("### 3. Tải file Excel")
+            st.markdown("### 3. Tải kết quả")
             # Mô tả ngắn cách thực hiện bước 3
-            st.write("Xuất kết quả đã kiểm tra ra file Excel.")
+            st.write("Xuất kết quả đã kiểm tra ra file Excel hoặc CSV.")
 
     # Đường kẻ ngăn phần hướng dẫn với khu vực tải ảnh
     st.divider()

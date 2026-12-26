@@ -14,13 +14,17 @@ Kết quả mong đợi: toàn bộ test pass.
 """
 
 import base64
+import csv
+import io
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from openpyxl import load_workbook
 import pandas as pd
 import pytest
 from streamlit.elements.progress import ProgressMixin
@@ -36,6 +40,10 @@ from app.app import (
     KHOA_MA_BAN_GHI,
     KHOA_PHIEN_BAN_BANG,
     KHOA_THAY_ANH_DANG_MO,
+    PHAM_VI_XUAT_CAN_XEM_LAI,
+    PHAM_VI_XUAT_CHAC_CHAN,
+    PHAM_VI_XUAT_CHUA_RO,
+    PHAM_VI_XUAT_TAT_CA,
     _ap_dung_form_can_xem_lai,
     _ap_dung_sua_bang_chac_chan,
     _chuyen_nhom_trong_ket_qua,
@@ -44,11 +52,17 @@ from app.app import (
     _hien_thi_anh_an_toan,
     _nhap_tay_ban_ghi_chua_ro,
     _tao_bang_chac_chan,
+    _tao_cau_canh_bao_xuat,
+    _tao_cau_nhac_ngoai_pham_vi,
+    _tao_dau_van_tay_xuat,
+    _tao_du_lieu_tai,
+    _tao_ten_file_tai,
+    _tao_thong_tin_xuat,
     _thuc_hien_thay_anh,
     _xac_nhan_dung_trong_ket_qua,
     chuyen_nhom,
 )
-from core import pipeline
+from core import exporter, pipeline
 from core.classifier import phan_loai, thu_thap_ly_do
 from core.models import BanGhi, tao_ly_do
 from config import CAU_HINH, MAU_NHOM
@@ -817,8 +831,8 @@ def test_g8_07_tach_loi_chat_luong_anh_va_loi_du_lieu(mo_app, monkeypatch):
     at.button[0].click()
     at.run(timeout=30)
     assert not at.exception
-    # Có đúng hai khối cảnh báo: một cho ảnh xấu, một cho lỗi dữ liệu
-    assert len(_ds_noi_dung_canh_bao(at)) == 2
+    # Có 3 khối cảnh báo: ảnh xấu, lỗi dữ liệu và cảnh báo xuất file còn bản ghi nghi ngờ
+    assert len(_ds_noi_dung_canh_bao(at)) == 3
 
     # Nhóm chất lượng ảnh: mọi dòng đều hướng dẫn chụp lại
     canh_bao_anh = _tim_canh_bao(at, "Ảnh hơi mờ")
@@ -3348,7 +3362,7 @@ def test_g8_16_css_giao_dien_dung_mau_nhom_va_giu_noi_dung(mo_app):
     )
     assert any("### 1. Tải ảnh" in str(m.value) for m in at.markdown)
     assert any("### 2. Kiểm tra kết quả" in str(m.value) for m in at.markdown)
-    assert any("### 3. Tải file Excel" in str(m.value) for m in at.markdown)
+    assert any("### 3. Tải kết quả" in str(m.value) for m in at.markdown)
 
 
 # G8.17: thanh trượt ngưỡng tin cậy OCR ở sidebar đúng khoảng, mặc định và chú thích
@@ -3500,3 +3514,424 @@ def test_g8_17_nguong_ocr_anh_huong_l05_va_kiem_tra_lai():
     assert any(ly_do["ma"] == "L05" for ly_do in ban_ghi_sua.ly_do)
     # Bản ghi vẫn ở nhóm Cần xem lại do còn lý do
     assert ban_ghi_sua in ket_qua_moi["can_xem_lai"]
+
+
+# Tạo kết quả giả đủ 3 nhóm với tên file lấy đúng từ danh sách đường dẫn tạm
+def _tao_ket_qua_gia_ba_nhom(ds_duong_dan):
+    """Trả dict 3 nhóm: 1 Chắc chắn, 1 Cần xem lại và 1 Chưa rõ."""
+    # Lấy danh sách đường dẫn tạm theo đúng thứ tự đầu vào
+    ds = list(ds_duong_dan)
+    # Bản ghi Chắc chắn dùng bộ dữ liệu mẫu hợp lệ
+    ban_ghi_chac_chan = _tao_ban_ghi_chac_chan_mau(ten_file=Path(ds[0]).name)
+    # Bản ghi Cần xem lại nguồn OCR, có lý do sai số CCCD
+    ban_ghi_can_xem_lai = BanGhi(
+        ten_file=Path(ds[1]).name,
+        so_cccd="001090000002",
+        ho_ten="Trần Thị Bình",
+        ngay_sinh="02/02/1992",
+        gioi_tinh="Nữ",
+        que_quan="Thừa Thiên Huế",
+        noi_thuong_tru="Số 2 đường Mẫu",
+        ngay_cap="02/02/2022",
+        ngay_het_han="02/02/2032",
+        nguon="ocr",
+        trang_thai="can_xem_lai",
+        ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+    )
+    # Bản ghi Chưa rõ nguồn nhập tay, có lý do ảnh không đọc được
+    ban_ghi_chua_ro = BanGhi(
+        ten_file=Path(ds[2]).name,
+        nguon="tay",
+        trang_thai="chua_ro",
+        ly_do=[tao_ly_do("L02", None, "Không đọc được thông tin trên thẻ")],
+    )
+    # Trả về đúng cấu trúc 3 nhóm
+    return {
+        "chac_chan": [ban_ghi_chac_chan],
+        "can_xem_lai": [ban_ghi_can_xem_lai],
+        "chua_ro": [ban_ghi_chua_ro],
+    }
+
+
+# Pipeline giả trả về đúng kết quả mẫu 3 nhóm cho các ca G9.06–G9.07
+def _pipeline_gia_ba_nhom(
+    danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+):
+    """Trả kết quả 3 nhóm với tên file tạm do app truyền vào."""
+    # Gọi helper dùng chung, không đụng mạng hay dữ liệu thật
+    return _tao_ket_qua_gia_ba_nhom(danh_sach_duong_dan)
+
+
+# Tải lên số ảnh giả cần thiết rồi bấm nút trích xuất trong AppTest
+def _tai_anh_gia_va_trich_xuat(at, so_anh=3):
+    """Chọn ảnh giả, bấm Bắt đầu trích xuất và chạy lại giao diện."""
+    # Tạo danh sách ảnh giả đúng số lượng pipeline giả cần
+    ds_file = [
+        (f"anh_gia_{so_thu}.jpg", f"noi-dung-{so_thu}".encode(), "image/jpeg")
+        for so_thu in range(1, so_anh + 1)
+    ]
+    # Đưa ảnh vào ô tải lên rồi chạy lại để lưu tạm
+    at.file_uploader[0].set_value(ds_file)
+    at.run(timeout=30)
+    # Tìm đúng nút bắt đầu trích xuất theo nhãn
+    ds_nut = [b for b in at.button if b.label == "Bắt đầu trích xuất"]
+    assert len(ds_nut) == 1
+    # Bấm nút rồi chạy lại giao diện
+    ds_nut[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+
+
+# Gom toàn bộ nội dung các dòng caption đang hiển thị để kiểm tra
+def _ds_noi_dung_caption(at):
+    """Trả danh sách chuỗi của các khối st.caption trên giao diện."""
+    # Mỗi dòng caption tương ứng một chuỗi
+    return [str(khoi.value) for khoi in at.caption]
+
+
+# G9.06: giao diện có đủ chọn phạm vi, 2 nút tải và dòng lưu ý CSV đúng nguyên văn
+def test_g9_06_giao_dien_co_chon_pham_vi_va_hai_nut_tai(mo_app, monkeypatch):
+    """Kiểm tra 4 lựa chọn phạm vi, nút Excel/CSV và dòng lưu ý CSV."""
+    # Gắn pipeline giả trả về đủ 3 nhóm
+    monkeypatch.setattr(pipeline, "process_nhieu", _pipeline_gia_ba_nhom)
+    # Mở app và chạy trích xuất với 3 ảnh giả
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at)
+    # Có đúng một nhóm radio chọn phạm vi xuất
+    assert len(at.radio) == 1
+    assert at.radio[0].label == "Nhóm muốn xuất"
+    # Đúng 4 lựa chọn theo thứ tự đã chốt
+    assert at.radio[0].options == [
+        "Tất cả các nhóm",
+        "Chỉ Chắc chắn",
+        "Chỉ Cần xem lại",
+        "Chỉ Chưa rõ",
+    ]
+    # Có đúng 2 nút tải theo thứ tự Excel rồi CSV
+    assert len(at.download_button) == 2
+    assert [d.label for d in at.download_button] == [
+        "Tải file Excel",
+        "Tải file CSV",
+    ]
+    # Dòng lưu ý CSV nằm trong caption đúng nguyên văn yêu cầu
+    assert (
+        "CSV dùng để nhập vào phần mềm khác. Mở trực tiếp bằng Excel có thể "
+        "mất số 0 đầu của số CCCD, nên dùng file Excel nếu cần xem."
+    ) in _ds_noi_dung_caption(at)
+    # Đang xuất cả 3 nhóm nên có cảnh báo bản ghi nghi ngờ
+    assert any(
+        "File sắp tải còn bản ghi chưa kiểm tra xong" in noi_dung
+        for noi_dung in _ds_noi_dung_canh_bao(at)
+    )
+    # Chưa tick xác nhận thì cả 2 nút tải đều bị khóa
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+
+
+# G9.07: tick xác nhận mở khóa; đổi phạm vi tự bỏ tick và khóa nút lại
+def test_g9_07_tick_xac_nhan_va_doi_pham_vi_tu_bo_tick(mo_app, monkeypatch):
+    """Kiểm tra checkbox xác nhận và reset khi đổi phạm vi xuất."""
+    # Gắn pipeline giả trả về đủ 3 nhóm
+    monkeypatch.setattr(pipeline, "process_nhieu", _pipeline_gia_ba_nhom)
+    # Mở app và chạy trích xuất với 3 ảnh giả
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at)
+    # Ban đầu có checkbox xác nhận chưa tick và nút tải bị khóa
+    assert len(at.checkbox) == 1
+    assert at.checkbox[0].value is False
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+    # Tick xác nhận thì 2 nút tải được mở khóa
+    at.checkbox[0].check()
+    at.run(timeout=30)
+    assert not at.exception
+    assert at.checkbox[0].value is True
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    # Đổi sang phạm vi Chỉ Cần xem lại thì checkbox tự bỏ tick và nút khóa lại
+    at.radio[0].set_value("Chỉ Cần xem lại")
+    at.run(timeout=30)
+    assert not at.exception
+    assert len(at.checkbox) == 1
+    assert at.checkbox[0].value is False
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+    # Tick lại rồi đổi về Tất cả các nhóm cũng phải bỏ tick và khóa nút lại
+    at.checkbox[0].check()
+    at.run(timeout=30)
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    at.radio[0].set_value("Tất cả các nhóm")
+    at.run(timeout=30)
+    assert not at.exception
+    assert at.checkbox[0].value is False
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+
+
+# G9.07: đổi dữ liệu kết quả thì checkbox tự bỏ tick và nút tải khóa lại
+def test_g9_07_doi_du_lieu_tu_bo_tick_va_khoa_nut(mo_app, monkeypatch):
+    """Kiểm tra dấu vân tay dữ liệu reset xác nhận khi nội dung thay đổi."""
+    # Gắn pipeline giả trả về đủ 3 nhóm
+    monkeypatch.setattr(pipeline, "process_nhieu", _pipeline_gia_ba_nhom)
+    # Mở app, chạy trích xuất và tick xác nhận để mở khóa nút tải
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at)
+    at.checkbox[0].check()
+    at.run(timeout=30)
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    # Thay đổi dữ liệu của một bản ghi đang lưu trong kết quả
+    ket_qua = at.session_state[KHOA_KET_QUA]
+    ket_qua["can_xem_lai"][0].ho_ten = "Nguyễn Văn Đã Đổi"
+    at.run(timeout=30)
+    assert not at.exception
+    # Vẫn còn bản ghi nghi ngờ nên checkbox còn hiện nhưng đã bị bỏ tick
+    assert len(at.checkbox) == 1
+    assert at.checkbox[0].value is False
+    # Cả 2 nút tải bị khóa lại cho tới khi người dùng tick lại
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+
+
+# G9.07: cảnh báo/xác nhận chỉ tính dữ liệu xuất, nhóm khác chỉ nhắc nhẹ
+def test_g9_07_canh_bao_va_nhac_nhe_tinh_dung_pham_vi_xuat(mo_app, monkeypatch):
+    """Kiểm tra cảnh báo chặn, dòng nhắc nhẹ và phạm vi Chắc chắn sạch."""
+    # Gắn pipeline giả trả về đủ 3 nhóm
+    monkeypatch.setattr(pipeline, "process_nhieu", _pipeline_gia_ba_nhom)
+    # Mở app và chạy trích xuất với 3 ảnh giả
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at)
+    # Chọn Chỉ Cần xem lại: cảnh báo chỉ nêu Cần xem lại, không nêu Chưa rõ
+    at.radio[0].set_value("Chỉ Cần xem lại")
+    at.run(timeout=30)
+    assert not at.exception
+    ds_canh_bao = [
+        noi_dung
+        for noi_dung in _ds_noi_dung_canh_bao(at)
+        if "File sắp tải" in noi_dung
+    ]
+    assert len(ds_canh_bao) == 1
+    assert "Cần xem lại (1)" in ds_canh_bao[0]
+    assert "Chưa rõ (1)" not in ds_canh_bao[0]
+    # Nhóm Chưa rõ nằm ngoài file chỉ hiện dòng nhắc nhẹ
+    ds_nhac_nhe = [
+        noi_dung
+        for noi_dung in _ds_noi_dung_caption(at)
+        if noi_dung.startswith("Lưu ý: vẫn còn bản ghi")
+    ]
+    assert len(ds_nhac_nhe) == 1
+    assert "Chưa rõ (1)" in ds_nhac_nhe[0]
+    assert "Cần xem lại (1)" not in ds_nhac_nhe[0]
+    # Có bản ghi nghi ngờ trong file nên vẫn phải tick mới tải được
+    assert at.checkbox[0].value is False
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+    at.checkbox[0].check()
+    at.run(timeout=30)
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    # Chọn Chỉ Chưa rõ: cảnh báo chỉ nêu Chưa rõ, nhắc nhẹ chỉ nêu Cần xem lại
+    at.radio[0].set_value("Chỉ Chưa rõ")
+    at.run(timeout=30)
+    assert not at.exception
+    assert at.checkbox[0].value is False
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+    ds_canh_bao = [
+        noi_dung
+        for noi_dung in _ds_noi_dung_canh_bao(at)
+        if "File sắp tải" in noi_dung
+    ]
+    assert len(ds_canh_bao) == 1
+    assert "Chưa rõ (1)" in ds_canh_bao[0]
+    assert "Cần xem lại (1)" not in ds_canh_bao[0]
+    ds_nhac_nhe = [
+        noi_dung
+        for noi_dung in _ds_noi_dung_caption(at)
+        if noi_dung.startswith("Lưu ý: vẫn còn bản ghi")
+    ]
+    assert len(ds_nhac_nhe) == 1
+    assert "Cần xem lại (1)" in ds_nhac_nhe[0]
+    assert "Chưa rõ (1)" not in ds_nhac_nhe[0]
+    # Chọn Chỉ Chắc chắn: dữ liệu sạch nên không cảnh báo, không cần checkbox
+    at.radio[0].set_value("Chỉ Chắc chắn")
+    at.run(timeout=30)
+    assert not at.exception
+    assert len(at.checkbox) == 0
+    assert not any(
+        "File sắp tải" in noi_dung for noi_dung in _ds_noi_dung_canh_bao(at)
+    )
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    # Nhóm còn lại ngoài phạm vi vẫn được nhắc nhẹ nhưng không chặn tải
+    ds_nhac_nhe = [
+        noi_dung
+        for noi_dung in _ds_noi_dung_caption(at)
+        if noi_dung.startswith("Lưu ý: vẫn còn bản ghi")
+    ]
+    assert len(ds_nhac_nhe) == 1
+    assert "Cần xem lại (1)" in ds_nhac_nhe[0]
+    assert "Chưa rõ (1)" in ds_nhac_nhe[0]
+
+
+# G9.07: phạm vi rỗng báo rõ và khóa cả 2 nút tải
+def test_g9_07_pham_vi_rong_bao_va_khoa_nut(mo_app, monkeypatch):
+    """Kiểm tra chọn nhóm không có bản ghi thì báo và khóa nút tải."""
+
+    # Pipeline giả chỉ trả về một bản ghi Chắc chắn, hai nhóm còn lại rỗng
+    def pipeline_chi_chac_chan(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy đường dẫn ảnh tạm đầu tiên
+        ds = list(danh_sach_duong_dan)
+        # Tạo đúng một bản ghi Chắc chắn gắn với tên file tạm
+        ban_ghi = _tao_ban_ghi_chac_chan_mau(ten_file=Path(ds[0]).name)
+        # Trả đúng 3 khóa nhóm, chỉ nhóm Chắc chắn có dữ liệu
+        return {"chac_chan": [ban_ghi], "can_xem_lai": [], "chua_ro": []}
+
+    # Gắn pipeline chỉ có Chắc chắn vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", pipeline_chi_chac_chan)
+    # Mở app và trích xuất 1 ảnh giả
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at, so_anh=1)
+    # Chỉ có Chắc chắn nên không cần xác nhận, không checkbox và tải được ngay
+    assert len(at.checkbox) == 0
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    assert not any(
+        "File sắp tải" in noi_dung for noi_dung in _ds_noi_dung_canh_bao(at)
+    )
+    # Chọn nhóm Cần xem lại đang rỗng: báo đúng câu và khóa nút tải
+    at.radio[0].set_value("Chỉ Cần xem lại")
+    at.run(timeout=30)
+    assert not at.exception
+    assert any(
+        "Chưa có bản ghi nào trong phạm vi đã chọn để xuất." in str(khoi.value)
+        for khoi in at.info
+    )
+    assert len(at.checkbox) == 0
+    assert [d.proto.disabled for d in at.download_button] == [True, True]
+    # Không còn bản ghi nghi ngờ nào ngoài phạm vi nên không hiện nhắc nhẹ
+    assert not any(
+        noi_dung.startswith("Lưu ý: vẫn còn bản ghi")
+        for noi_dung in _ds_noi_dung_caption(at)
+    )
+    # Chọn lại Tất cả các nhóm thì thông báo rỗng biến mất và tải được
+    at.radio[0].set_value("Tất cả các nhóm")
+    at.run(timeout=30)
+    assert not at.exception
+    assert [d.proto.disabled for d in at.download_button] == [False, False]
+    assert not any(
+        "Chưa có bản ghi nào trong phạm vi đã chọn để xuất." in str(khoi.value)
+        for khoi in at.info
+    )
+
+
+# G9.06: xuất riêng một nhóm vẫn đủ 4 sheet và Tổng hợp chỉ đếm dữ liệu thực xuất
+def test_g9_06_xuat_rieng_nhom_du_4_sheet_va_csv_theo_pham_vi():
+    """Kiểm tra bytes Excel/CSV theo phạm vi Chỉ Cần xem lại."""
+    # Chuẩn bị kết quả giả đủ 3 nhóm
+    ket_qua = {
+        "chac_chan": [_tao_ban_ghi_chac_chan_mau(ten_file="anh_cc.jpg")],
+        "can_xem_lai": [
+            BanGhi(
+                ten_file="anh_cxl.jpg",
+                so_cccd="001090000002",
+                ho_ten="Trần Thị Bình",
+                ngay_sinh="02/02/1992",
+                gioi_tinh="Nữ",
+                que_quan="Thừa Thiên Huế",
+                noi_thuong_tru="Số 2 đường Mẫu",
+                ngay_cap="02/02/2022",
+                ngay_het_han="02/02/2032",
+                nguon="ocr",
+                trang_thai="can_xem_lai",
+                ly_do=[tao_ly_do("L06", "so_cccd", "Số CCCD sai")],
+            )
+        ],
+        "chua_ro": [
+            BanGhi(
+                ten_file="anh_cr.jpg",
+                nguon="tay",
+                trang_thai="chua_ro",
+                ly_do=[tao_ly_do("L02", None, "Không đọc được")],
+            )
+        ],
+    }
+    # Tạo nội dung Excel chỉ cho phạm vi Cần xem lại
+    du_lieu_excel = _tao_du_lieu_tai(
+        ket_qua, PHAM_VI_XUAT_CAN_XEM_LAI, "excel"
+    )
+    # Đọc lại trực tiếp từ bộ nhớ, không ghi file ra đĩa
+    wb = load_workbook(io.BytesIO(du_lieu_excel))
+    # Vẫn đủ 4 sheet đúng thứ tự
+    assert wb.sheetnames == ["Tổng hợp", "Chắc chắn", "Cần xem lại", "Chưa rõ"]
+    # Đọc bảng Tổng hợp: chỉ đếm dữ liệu thực xuất
+    cac_dong_tong_hop = [
+        [o.value for o in dong]
+        for dong in wb["Tổng hợp"].iter_rows(min_row=2, max_row=5, max_col=2)
+    ]
+    assert cac_dong_tong_hop == [
+        ["Chắc chắn", 0],
+        ["Cần xem lại", 1],
+        ["Chưa rõ", 0],
+        ["Tổng cộng", 1],
+    ]
+    # Hai sheet nhóm không chọn chỉ có dòng tiêu đề
+    assert wb["Chắc chắn"].max_row == 1
+    assert wb["Chưa rõ"].max_row == 1
+    # Sheet Cần xem lại có đúng 1 dòng dữ liệu của bản ghi được chọn
+    assert wb["Cần xem lại"].max_row == 2
+    assert wb["Cần xem lại"].cell(row=2, column=2).value == "Trần Thị Bình"
+    wb.close()
+    # Tạo nội dung CSV cùng phạm vi: có BOM và chỉ chứa đúng nhóm Cần xem lại
+    du_lieu_csv = _tao_du_lieu_tai(ket_qua, PHAM_VI_XUAT_CAN_XEM_LAI, "csv")
+    assert du_lieu_csv[:3] == b"\xef\xbb\xbf"
+    cac_dong_csv = list(
+        csv.DictReader(
+            io.StringIO(du_lieu_csv.decode("utf-8-sig")), delimiter=";"
+        )
+    )
+    assert len(cac_dong_csv) == 1
+    assert cac_dong_csv[0]["Nhóm"] == "Cần xem lại"
+    assert cac_dong_csv[0]["Họ và tên"] == "Trần Thị Bình"
+    assert cac_dong_csv[0]["Ngày sinh"] == "02/02/1992"
+
+
+# G9.06: tên file tải đúng mẫu ket_qua_YYYYMMDD_HHMMSS.xlsx/.csv
+def test_g9_06_ten_file_tai_dung_mau_ngay_gio():
+    """Kiểm tra tên file Excel/CSV theo mốc thời gian đến từng giây."""
+    # Mốc giả cố định ngày 25/12/2026 giờ 10:11:12
+    moc = "20261225_101112"
+    # Tên Excel đúng mẫu
+    assert _tao_ten_file_tai(".xlsx", moc) == "ket_qua_20261225_101112.xlsx"
+    # Tên CSV đúng mẫu, tự thêm dấu chấm nếu thiếu
+    assert _tao_ten_file_tai("csv", moc) == "ket_qua_20261225_101112.csv"
+    # Không truyền mốc thời gian vẫn đúng mẫu ngày giờ hiện tại
+    assert re.fullmatch(
+        r"ket_qua_\d{8}_\d{6}\.xlsx", _tao_ten_file_tai()
+    )
+
+
+# G9.06: lỗi tạo file báo câu thân thiện, không làm sập app và khóa nút lỗi
+def test_g9_06_loi_tao_file_bao_than_thien_va_khoa_nut(mo_app, monkeypatch):
+    """Kiểm tra lỗi tạo Excel/CSV không lộ chi tiết kỹ thuật và khóa nút."""
+
+    # Hàm tạo Excel giả luôn ném lỗi có chi tiết kỹ thuật
+    def tao_bytes_excel_loi(*args, **kwargs):
+        # Ném lỗi chứa chuỗi kỹ thuật để kiểm tra app không hiển thị ra
+        raise RuntimeError("chi_tiet_ky_thuat_excel")
+
+    # Hàm tạo CSV giả luôn ném lỗi có chi tiết kỹ thuật
+    def tao_bytes_csv_loi(*args, **kwargs):
+        # Ném lỗi chứa chuỗi kỹ thuật để kiểm tra app không hiển thị ra
+        raise RuntimeError("chi_tiet_ky_thuat_csv")
+
+    # Thay 2 hàm tạo bytes trong core.exporter bằng bản luôn lỗi
+    monkeypatch.setattr(exporter, "tao_bytes_excel", tao_bytes_excel_loi)
+    monkeypatch.setattr(exporter, "tao_bytes_csv", tao_bytes_csv_loi)
+    # Gắn pipeline giả trả về đủ 3 nhóm
+    monkeypatch.setattr(pipeline, "process_nhieu", _pipeline_gia_ba_nhom)
+    # Mở app, trích xuất rồi tick xác nhận để kích hoạt tạo file
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at)
+    at.checkbox[0].check()
+    at.run(timeout=30)
+    # Lỗi được app tự bắt nên không có ngoại lệ lọt ra giao diện
+    assert not at.exception
+    # Hai thông báo lỗi thân thiện xuất hiện tương ứng từng loại file
+    ds_loi = [str(khoi.value) for khoi in at.error]
+    assert "Có lỗi khi tạo file Excel để tải, hãy thử lại." in ds_loi
+    assert "Có lỗi khi tạo file CSV để tải, hãy thử lại." in ds_loi
+    # Không lộ chi tiết kỹ thuật trong thông báo lỗi
+    assert not any("chi_tiet_ky_thuat" in noi_dung for noi_dung in ds_loi)
+    # Cả 2 nút tải bị khóa vì không tạo được file
+    assert [d.proto.disabled for d in at.download_button] == [True, True]

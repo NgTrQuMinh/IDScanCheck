@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Kiểm thử xuất Excel G9.01–G9.04 bằng pytest (offline, dữ liệu giả).
+"""Kiểm thử xuất Excel/CSV G9.01–G9.06 bằng pytest (offline, dữ liệu giả).
 
 Không gọi mạng, không dùng ảnh thật, không in dữ liệu cá nhân thật.
 Cách chạy thử (tại thư mục gốc dự án):
@@ -8,13 +8,17 @@ Cách chạy thử (tại thư mục gốc dự án):
 Kết quả mong đợi: toàn bộ test pass.
 """
 
-# Thư viện chuẩn: datetime để giả lập đồng hồ khi thử tên file mặc định
+# Thư viện chuẩn: csv/io để đọc lại nội dung CSV, datetime để giả lập đồng hồ
+import csv
 from datetime import datetime
+import io
 # pathlib để làm việc với đường dẫn file
 from pathlib import Path
 
 # pytest để kiểm tra ngoại lệ và dùng monkeypatch/tmp_path
 import pytest
+# pandas đọc lại CSV để chắc chắn nội dung tiếng Việt UTF-8-SIG đọc được
+import pandas as pd
 # openpyxl đọc lại file .xlsx để kiểm tra nội dung thật đã ghi
 from openpyxl import load_workbook
 # Hàm đổi số cột sang chữ cái cột (A, B, ...)
@@ -26,6 +30,9 @@ from core.exporter import (
     DO_RONG_COT_TOI_DA,
     DO_RONG_COT_TOI_THIEU,
     _tao_workbook,
+    tao_bytes_csv,
+    tao_bytes_excel,
+    xuat_csv,
     xuat_excel,
 )
 # Mô hình bản ghi và hàm tạo lý do chuẩn 3 khóa
@@ -644,3 +651,244 @@ def test_g9_01_loi_ghi_file_khong_de_file_tam(tmp_path):
         xuat_excel([], [], [], duong_dan=dich_loi)
     # Không còn file tạm nào sót lại trong thư mục tạm
     assert list(tmp_path.glob("*.tam.xlsx")) == []
+
+
+# Tên tiêu đề cột CSV đầy đủ theo đúng thứ tự đã chốt
+TIEU_DE_COT_CSV_MONG_DOI = [
+    "Nhóm",
+    *DS_COT_DU_LIEU,
+    "Tên file ảnh gốc",
+    "Nguồn dữ liệu",
+    "Lý do cần kiểm tra",
+]
+
+
+# G9.05: xuất CSV UTF-8-SIG (có BOM), dấu ;, đúng nội dung và giữ nguyên văn bản
+def test_g9_05_xuat_csv_utf8_sig_dau_cham_phay_va_noi_dung(tmp_path):
+    """Kiểm tra BOM, dấu phân cách, tiếng Việt, cột và ánh xạ tên file gốc."""
+    # Bản ghi giả Chắc chắn nguồn QR
+    ban_ghi_chac_chan = _tao_ban_ghi_mau(ten_file="001_anh_qr.jpg", nguon="qr")
+    # Bản ghi giả Cần xem lại nguồn OCR có lý do chứa dấu chấm phẩy
+    ban_ghi_can_xem_lai = _tao_ban_ghi_mau(
+        ten_file="002_anh_ocr.jpg",
+        nguon="ocr",
+        trang_thai="can_xem_lai",
+        ly_do=[
+            tao_ly_do("L05", "ho_ten", "Lý do giả thứ nhất"),
+            tao_ly_do("L12", None, "Lý do giả thứ hai; có chấm phẩy"),
+        ],
+    )
+    # Bản ghi giả Chưa rõ nguồn nhập tay, không có lý do
+    ban_ghi_chua_ro = _tao_ban_ghi_mau(
+        ten_file="003_anh_tay.png",
+        nguon="tay",
+        trang_thai="chua_ro",
+        ly_do=[],
+    )
+    # Xuất 3 bản ghi ra file CSV cụ thể trong thư mục tạm
+    dich = xuat_csv(
+        [ban_ghi_chac_chan, ban_ghi_can_xem_lai, ban_ghi_chua_ro],
+        duong_dan=tmp_path / "ket_qua.csv",
+        bang_ten_goc={"002_anh_ocr.jpg": "anh_goc_ocr.jpg"},
+    )
+    # Hàm trả về Path của file .csv đã tạo
+    assert isinstance(dich, Path)
+    # File tồn tại, đúng đuôi và không còn file tạm nào sót lại
+    assert dich.exists() and dich.suffix == ".csv"
+    assert list(tmp_path.iterdir()) == [dich]
+    # Đọc bytes thật để kiểm tra BOM UTF-8 (EF BB BF) và xuống dòng CRLF
+    du_lieu_tho = dich.read_bytes()
+    assert du_lieu_tho[:3] == b"\xef\xbb\xbf"
+    assert b"\r\n" in du_lieu_tho
+    # Giải mã bằng utf-8-sig rồi đọc bằng csv với dấu phân cách chấm phẩy
+    noi_dung = du_lieu_tho.decode("utf-8-sig")
+    assert "Nhóm;Số CCCD;Họ và tên" in noi_dung
+    # Đọc thành từng dòng theo tên cột để kiểm tra dễ hiểu
+    doc_csv = csv.DictReader(io.StringIO(noi_dung), delimiter=";")
+    assert doc_csv.fieldnames == TIEU_DE_COT_CSV_MONG_DOI
+    cac_dong = list(doc_csv)
+    # Đủ 3 dòng dữ liệu theo đúng thứ tự đầu vào
+    assert len(cac_dong) == 3
+    # Dòng Chắc chắn giữ số 0 đầu, ngày dd/mm/yyyy và để trống lý do
+    dong_chac_chan = cac_dong[0]
+    assert dong_chac_chan["Nhóm"] == "Chắc chắn"
+    assert dong_chac_chan["Số CCCD"] == "001090000001"
+    assert dong_chac_chan["Ngày sinh"] == "15/03/1990"
+    assert dong_chac_chan["Tên file ảnh gốc"] == "001_anh_qr.jpg"
+    assert dong_chac_chan["Nguồn dữ liệu"] == "QR"
+    assert dong_chac_chan["Lý do cần kiểm tra"] in ("", None)
+    # Dòng Cần xem lại dùng tên file gốc từ bảng ánh xạ
+    dong_can_xem_lai = cac_dong[1]
+    assert dong_can_xem_lai["Nhóm"] == "Cần xem lại"
+    assert dong_can_xem_lai["Tên file ảnh gốc"] == "anh_goc_ocr.jpg"
+    assert dong_can_xem_lai["Nguồn dữ liệu"] == "OCR"
+    # Lý do nối bằng '; ' và dấu chấm phẩy bên trong được bọc nháy đúng chuẩn CSV
+    assert (
+        dong_can_xem_lai["Lý do cần kiểm tra"]
+        == "Lý do giả thứ nhất; Lý do giả thứ hai; có chấm phẩy"
+    )
+    # Dòng Chưa rõ đúng nhóm, nguồn và không có lý do
+    dong_chua_ro = cac_dong[2]
+    assert dong_chua_ro["Nhóm"] == "Chưa rõ"
+    assert dong_chua_ro["Nguồn dữ liệu"] == "Nhập tay"
+    assert dong_chua_ro["Lý do cần kiểm tra"] in ("", None)
+
+
+# G9.05: Excel tự đọc CSV có BOM đúng tiếng Việt và giữ nguyên cột
+def test_g9_05_excel_doc_lai_csv_co_bom_tieng_viet(tmp_path):
+    """Kiểm tra pandas đọc lại file CSV UTF-8-SIG mà không lỗi font."""
+    # Xuất 1 bản ghi tiếng Việt có dấu ra file CSV
+    dich = xuat_csv(
+        [_tao_ban_ghi_mau(ho_ten="Nguyễn Văn Ánh", que_quan="Thừa Thiên Huế")],
+        duong_dan=tmp_path / "tieng_viet.csv",
+    )
+    # Đọc lại bằng pandas với đúng encoding và dấu phân cách
+    khung = pd.read_csv(dich, encoding="utf-8-sig", sep=";", dtype=str)
+    # Tên cột giữ nguyên tiếng Việt
+    assert list(khung.columns) == TIEU_DE_COT_CSV_MONG_DOI
+    # Giá trị tiếng Việt có dấu còn nguyên, không bị thay ký tự lạ
+    assert khung.loc[0, "Họ và tên"] == "Nguyễn Văn Ánh"
+    assert khung.loc[0, "Quê quán"] == "Thừa Thiên Huế"
+    # Số CCCD vẫn giữ đủ 12 chữ số kể cả số 0 đầu
+    assert khung.loc[0, "Số CCCD"] == "001090000001"
+
+
+# G9.05: mặc định ghi trong output/ với tên ket_qua_YYYYMMDD_HHMMSS.csv, không ghi đè
+def test_g9_05_csv_mac_dinh_trong_output_va_khong_ghi_de(tmp_path, monkeypatch):
+    """Kiểm tra đường dẫn/tên mặc định và hậu tố khi trùng giây."""
+    # Giả lập đồng hồ đứng yên để hai lần xuất trùng mốc thời gian
+    class _DongHoGia:
+        # Trả về mốc thời gian cố định
+        @staticmethod
+        def now():
+            # Mốc giả ngày 21/12/2026 giờ 15:30:00
+            return datetime(2026, 12, 21, 15, 30, 0)
+
+    # Thay datetime trong module exporter bằng đồng hồ giả
+    monkeypatch.setattr(exporter, "datetime", _DongHoGia)
+    # Chuyển thư mục làm việc hiện tại sang thư mục tạm của pytest
+    monkeypatch.chdir(tmp_path)
+    # Xuất rỗng lần 1 và lần 2 không truyền đường dẫn
+    file_1 = xuat_csv([])
+    file_2 = xuat_csv([], ten_nhom_mac_dinh="Chắc chắn")
+    # Cả hai nằm trong thư mục output/ của thư mục làm việc hiện tại
+    assert file_1.parent == tmp_path / "output"
+    assert file_2.parent == tmp_path / "output"
+    # Tên đúng mẫu ket_qua_YYYYMMDD_HHMMSS.csv và không ghi đè
+    assert file_1.name == "ket_qua_20261221_153000.csv"
+    assert file_2.name == "ket_qua_20261221_153000_2.csv"
+    # Cả hai file tồn tại thật
+    assert file_1.exists() and file_2.exists()
+    # File rỗng vẫn có BOM, đúng dòng tiêu đề và không có dòng dữ liệu
+    du_lieu_tho = file_1.read_bytes()
+    assert du_lieu_tho[:3] == b"\xef\xbb\xbf"
+    cac_dong = list(
+        csv.reader(io.StringIO(du_lieu_tho.decode("utf-8-sig")), delimiter=";")
+    )
+    assert cac_dong == [TIEU_DE_COT_CSV_MONG_DOI]
+    # Không tạo file nào ngoài thư mục output/ trong thư mục tạm
+    assert [p.name for p in tmp_path.iterdir()] == ["output"]
+
+
+# G9.05: ô bắt đầu bằng =, +, -, @ được thêm một dấu cách, không thêm dấu nháy
+def test_g9_05_csv_them_dau_cach_cho_bon_ky_tu_cong_thuc(tmp_path):
+    """Kiểm tra chống hiểu nhầm công thức cho cả 4 ký tự =, +, -, @."""
+    # Bản ghi giả đặt 4 ký tự công thức vào các cột khác nhau
+    ban_ghi = _tao_ban_ghi_mau(
+        ten_file="=TEN_FILE()",
+        so_cccd="001090000001",
+        ho_ten="=1+1",
+        que_quan="+84 123",
+        noi_thuong_tru="-abc",
+        ngay_cap="@ngay",
+        nguon="ocr",
+        trang_thai="can_xem_lai",
+        ly_do=[tao_ly_do("L06", "so_cccd", "=SUM(1,2)")],
+    )
+    # Xuất ra file CSV tạm để đọc lại bằng csv chuẩn
+    dich = xuat_csv([ban_ghi], duong_dan=tmp_path / "cong_thuc.csv")
+    # Đọc lại nội dung bằng utf-8-sig và dấu ;
+    noi_dung = dich.read_bytes().decode("utf-8-sig")
+    doc_csv = csv.DictReader(io.StringIO(noi_dung), delimiter=";")
+    cac_dong = list(doc_csv)
+    assert len(cac_dong) == 1
+    dong = cac_dong[0]
+    # Mỗi ô bắt đầu bằng ký tự công thức được thêm đúng một dấu cách ở đầu
+    assert dong["Họ và tên"] == " =1+1"
+    assert dong["Quê quán"] == " +84 123"
+    assert dong["Nơi thường trú"] == " -abc"
+    assert dong["Ngày cấp"] == " @ngay"
+    assert dong["Tên file ảnh gốc"] == " =TEN_FILE()"
+    assert dong["Lý do cần kiểm tra"] == " =SUM(1,2)"
+    # Không thêm dấu nháy đơn vào giá trị
+    assert "'" not in dong["Họ và tên"]
+    # Ô bình thường vẫn giữ nguyên, số CCCD không bị thêm dấu cách
+    assert dong["Số CCCD"] == "001090000001"
+    assert dong["Ngày sinh"] == "15/03/1990"
+    assert dong["Ngày hết hạn"] == "01/01/2031"
+    assert dong["Nhóm"] == "Cần xem lại"
+
+
+# G9.05: nhận cả dict, bỏ qua phần tử sai kiểu, dùng được tên nhóm mặc định
+def test_g9_05_csv_nhan_dict_bo_qua_phan_tu_la_va_ten_nhom_mac_dinh():
+    """Kiểm tra đầu vào linh hoạt và cột Nhóm khi bản ghi thiếu trạng thái."""
+    # Dict hợp lệ thiếu trạng thái, một BanGhi hợp lệ và hai phần tử rác
+    du_lieu = tao_bytes_csv(
+        [
+            {"ten_file": "anh_dict.jpg", "ho_ten": "Nguyễn Văn An"},
+            None,
+            "phan_tu_rac",
+            _tao_ban_ghi_mau(ten_file="anh_that.jpg"),
+        ],
+        ten_nhom_mac_dinh="Nhóm mặc định",
+    )
+    # Đọc lại đủ 2 dòng hợp lệ
+    cac_dong = list(
+        csv.DictReader(
+            io.StringIO(du_lieu.decode("utf-8-sig")), delimiter=";"
+        )
+    )
+    assert len(cac_dong) == 2
+    # Bản ghi thiếu trạng thái dùng tên nhóm mặc định do nơi gọi truyền vào
+    assert cac_dong[0]["Nhóm"] == "Nhóm mặc định"
+    assert cac_dong[0]["Họ và tên"] == "Nguyễn Văn An"
+    # Bản ghi có trạng thái hợp lệ vẫn lấy đúng tên nhóm chuẩn
+    assert cac_dong[1]["Nhóm"] == "Chắc chắn"
+    assert cac_dong[1]["Tên file ảnh gốc"] == "anh_that.jpg"
+
+
+# G9.05: lỗi ghi file CSV vẫn dọn file tạm, không để lại file rác
+def test_g9_05_loi_ghi_csv_van_don_file_tam(tmp_path):
+    """Kiểm tra dọn file tạm CSV khi đường dẫn đích không ghi được."""
+    # Tạo thư mục trùng tên file đích để thao tác thay thế chắc chắn lỗi
+    dich_loi = tmp_path / "ket_qua.csv"
+    dich_loi.mkdir()
+    # Xuất vào đường dẫn lỗi phải ném ngoại lệ
+    with pytest.raises(Exception):
+        xuat_csv([], duong_dan=dich_loi)
+    # Không còn file tạm CSV nào sót lại
+    assert list(tmp_path.glob("*.tam.csv")) == []
+
+
+# G9.06: tạo bytes Excel trong bộ nhớ, đủ 4 sheet và không ghi đĩa
+def test_g9_06_tao_bytes_excel_trong_bo_nho_du_4_sheet():
+    """Kiểm tra nút tải Excel có nội dung .xlsx hợp lệ mà không cần file tạm."""
+    # Xuất 1 bản ghi giả kèm bảng ánh xạ tên gốc
+    du_lieu = tao_bytes_excel(
+        [_tao_ban_ghi_mau()],
+        [],
+        [],
+        bang_ten_goc={"anh_gia.jpg": "anh_goc_mau.jpg"},
+    )
+    # Trả về bytes và có chữ ký ZIP của file .xlsx
+    assert isinstance(du_lieu, bytes)
+    assert du_lieu[:2] == b"PK"
+    # Mở lại trực tiếp từ bộ nhớ để kiểm tra cấu trúc
+    wb = load_workbook(io.BytesIO(du_lieu))
+    assert wb.sheetnames == DS_SHEET_MONG_DOI
+    # Tên file gốc được ánh xạ đúng như khi xuất Excel ra đĩa
+    assert (
+        _doc_dong_theo_cot(wb["Chắc chắn"], 2)["Tên file ảnh gốc"]
+        == "anh_goc_mau.jpg"
+    )
+    wb.close()
