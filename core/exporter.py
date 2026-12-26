@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Xuất kết quả kiểm tra CCCD ra file Excel .xlsx (G9.01–G9.04).
+"""Xuất kết quả kiểm tra CCCD ra file Excel .xlsx (G9.01–G9.04), CSV (G9.05) và bytes trong bộ nhớ (G9.06).
 
-File luôn có 4 sheet theo thứ tự:
+File Excel luôn có 4 sheet theo thứ tự:
 1. "Tổng hợp": số lượng mỗi nhóm (Chắc chắn, Cần xem lại, Chưa rõ) và Tổng cộng.
 2. "Chắc chắn", "Cần xem lại", "Chưa rõ": dữ liệu từng bản ghi.
+
+File CSV dùng UTF-8-SIG (có BOM) và dấu phân cách ";" để Excel mở đúng
+tiếng Việt; các ô bắt đầu bằng =, +, -, @ được thêm một dấu cách ở đầu
+để không bị hiểu nhầm là công thức.
 
 Quy ước dữ liệu:
 - Mọi ô dữ liệu ở 3 sheet nhóm đều được ép kiểu chuỗi (data_type "s",
@@ -20,6 +24,8 @@ Kết quả mong đợi: in thông tin file mẫu đã tạo trong thư mục ou
 
 # Thư viện chuẩn: datetime để đặt tên file mặc định, Path để xử lý đường dẫn
 from datetime import datetime
+# io để tạo file Excel/CSV trong bộ nhớ khi giao diện tải xuống
+import io
 from pathlib import Path
 # Cho phép chạy trực tiếp file này mà vẫn import được config.py
 import sys
@@ -37,6 +43,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 # Đổi số thứ tự cột (1, 2, ...) sang chữ cái cột (A, B, ...)
 from openpyxl.utils import get_column_letter
+# pandas tạo nội dung CSV ổn định (đã có sẵn trong requirements.txt)
+import pandas as pd
 
 # Tên hiển thị tiếng Việt của 3 nhóm lấy từ config.py để thống nhất toàn ứng dụng
 from config import TEN_NHOM
@@ -107,6 +115,30 @@ CHIEU_CAO_DONG_TIEU_DE = 24
 
 # Thư mục mặc định chứa file xuất (đã nằm trong git ignore của dự án)
 THU_MUC_DAU_RA_MAC_DINH = "output"
+
+# Dấu phân cách cột của file CSV: chấm phẩy để Excel tiếng Việt nhận đúng cột
+DAU_PHAN_CACH_CSV = ";"
+# Tên cột Nhóm ở đầu file CSV để người nhận biết bản ghi thuộc nhóm nào
+TEN_COT_NHOM_CSV = "Nhóm"
+# Các ký tự đầu ô dễ bị Excel hiểu là công thức khi mở CSV trực tiếp
+KY_TU_CONG_THUC_CSV = ("=", "+", "-", "@")
+# Thứ tự tiêu đề cột CSV: Nhóm, 8 trường dữ liệu, tên file gốc, nguồn, lý do
+TIEU_DE_COT_CSV = (
+    TEN_COT_NHOM_CSV,
+    *(ten for _, ten in CAC_COT_DU_LIEU),
+    TEN_COT_TEN_FILE,
+    TEN_COT_NGUON,
+    TEN_COT_LY_DO,
+)
+# Đổi trạng thái kỹ thuật của bản ghi sang tên nhóm tiếng Việt cho cột Nhóm
+NHAN_NHOM_THEO_TRANG_THAI = {
+    # Nhóm đã được xác nhận chắc chắn
+    "chac_chan": TEN_NHOM["chac_chan"],
+    # Nhóm cần người dùng xem lại
+    "can_xem_lai": TEN_NHOM["can_xem_lai"],
+    # Nhóm chưa đủ dữ liệu để kết luận
+    "chua_ro": TEN_NHOM["chua_ro"],
+}
 
 
 # Lấy giá trị một trường từ BanGhi hoặc dict (nếu thiếu thì trả None)
@@ -216,6 +248,96 @@ def _ghep_ly_do(ban_ghi):
             ds_cau.append(cau)
     # Nối các câu bằng dấu chấm phẩy và khoảng trắng đúng yêu cầu G9.02
     return "; ".join(ds_cau)
+
+
+# Tạo danh sách giá trị dữ liệu của một bản ghi dùng chung cho Excel và CSV
+def _tao_gia_tri_du_lieu(ban_ghi, bang_ten_goc=None, co_ly_do=False):
+    """Trả list 8 trường dữ liệu, tên file gốc, nguồn và (nếu cần) lý do."""
+    # Danh sách giá trị theo đúng thứ tự cột dữ liệu
+    ds_gia_tri = []
+    # Lấy 8 trường dữ liệu chuẩn của CCCD
+    for khoa, _ in CAC_COT_DU_LIEU:
+        # Đọc giá trị trường tương ứng từ BanGhi hoặc dict
+        ds_gia_tri.append(_lay_gia_tri(ban_ghi, khoa))
+    # Thêm tên file ảnh gốc (dùng bảng ánh xạ nếu có)
+    ds_gia_tri.append(_lay_ten_file_goc(ban_ghi, bang_ten_goc))
+    # Thêm nhãn nguồn dữ liệu (QR, OCR, Nhập tay hoặc AI)
+    ds_gia_tri.append(_hien_thi_nguon(ban_ghi))
+    # Chỉ thêm cột lý do cho hai sheet Cần xem lại và Chưa rõ hoặc file CSV
+    if co_ly_do:
+        # Nối các lý do bằng dấu chấm phẩy
+        ds_gia_tri.append(_ghep_ly_do(ban_ghi))
+    # Trả về danh sách giá trị của dòng
+    return ds_gia_tri
+
+
+# Đổi trạng thái của bản ghi sang tên nhóm tiếng Việt cho cột Nhóm của CSV
+def _hien_thi_nhom(ban_ghi, ten_nhom_mac_dinh=None):
+    """Trả tên nhóm tiếng Việt; thiếu trạng thái thì dùng tên nhóm mặc định."""
+    # Đọc trạng thái hiện tại của bản ghi
+    trang_thai = _lay_gia_tri(ban_ghi, "trang_thai")
+    # Chỉ tra bảng khi trạng thái là chuỗi hợp lệ
+    if isinstance(trang_thai, str):
+        # Tra theo chữ thường, bỏ khoảng trắng thừa
+        nhan_nhom = NHAN_NHOM_THEO_TRANG_THAI.get(trang_thai.strip().lower())
+        # Có tên nhóm chuẩn thì trả về ngay
+        if nhan_nhom is not None:
+            # Trả tên nhóm tiếng Việt tương ứng
+            return nhan_nhom
+    # Không xác định được từ trạng thái thì dùng tên nhóm do nơi gọi truyền vào
+    if ten_nhom_mac_dinh is not None:
+        # Ép về chuỗi để ghi CSV ổn định
+        return str(ten_nhom_mac_dinh)
+    # Không có thông tin nhóm thì để trống an toàn
+    return ""
+
+
+# Làm sạch một ô của CSV: thêm dấu cách đầu ô nếu bắt đầu bằng ký tự công thức
+def _an_toan_o_csv(gia_tri):
+    """Trả chuỗi an toàn cho CSV; None đổi thành chuỗi rỗng."""
+    # Đổi giá trị về chuỗi, giữ số 0 đầu của CCCD và ngày dạng dd/mm/yyyy
+    chuoi = "" if gia_tri is None else str(gia_tri)
+    # Excel có thể hiểu ô bắt đầu bằng =, +, -, @ là công thức khi mở CSV
+    if chuoi.startswith(KY_TU_CONG_THUC_CSV):
+        # Thêm đúng một dấu cách ở đầu để vô hiệu hóa công thức mà không thêm dấu nháy
+        return " " + chuoi
+    # Ô bình thường giữ nguyên giá trị
+    return chuoi
+
+
+# Tạo danh sách giá trị một dòng CSV theo đúng thứ tự tiêu đề cột
+def _tao_dong_csv(ban_ghi, bang_ten_goc=None, ten_nhom_mac_dinh=None):
+    """Trả list chuỗi của một dòng CSV, gồm cả cột Nhóm và Lý do cần kiểm tra."""
+    # Cột đầu tiên là tên nhóm tiếng Việt
+    ds_gia_tri = [_hien_thi_nhom(ban_ghi, ten_nhom_mac_dinh)]
+    # Nối tiếp 8 trường dữ liệu, tên file gốc, nguồn và lý do cần kiểm tra
+    ds_gia_tri.extend(
+        _tao_gia_tri_du_lieu(ban_ghi, bang_ten_goc=bang_ten_goc, co_ly_do=True)
+    )
+    # Làm sạch từng ô rồi trả về dòng CSV
+    return [_an_toan_o_csv(gia_tri) for gia_tri in ds_gia_tri]
+
+
+# Tạo nội dung CSV (UTF-8-SIG, dấu ;) trong bộ nhớ để giao diện tải xuống
+def tao_bytes_csv(danh_sach, bang_ten_goc=None, ten_nhom_mac_dinh=None):
+    """Trả bytes CSV có BOM UTF-8 để Excel mở đúng tiếng Việt."""
+    # Lọc bỏ phần tử không hợp lệ, None/sai kiểu coi như danh sách rỗng
+    ds_hop_le = _loc_danh_sach(danh_sach)
+    # Dựng từng dòng dữ liệu đã làm sạch ô
+    ds_dong = [
+        _tao_dong_csv(ban_ghi, bang_ten_goc, ten_nhom_mac_dinh)
+        for ban_ghi in ds_hop_le
+    ]
+    # Tạo bảng pandas với đủ tiêu đề cột kể cả khi chưa có bản ghi nào
+    khung = pd.DataFrame(ds_dong, columns=list(TIEU_DE_COT_CSV))
+    # Ghi CSV với dấu ; và xuống dòng CRLF; pandas tự bọc nháy ô có dấu phân cách
+    chuoi = khung.to_csv(
+        index=False,
+        sep=DAU_PHAN_CACH_CSV,
+        lineterminator="\r\n",
+    )
+    # Mã hóa UTF-8-SIG để có BOM EF BB BF ở đầu file
+    return chuoi.encode("utf-8-sig")
 
 
 # Ghi một ô dữ liệu thành chuỗi thật (không chỉ đặt định dạng văn bản)
@@ -374,20 +496,12 @@ def _tao_sheet_danh_sach(
         ws.cell(row=1, column=cot).value = str(ten_cot)
     # Duyệt từng bản ghi để ghi dữ liệu, bắt đầu từ dòng 2
     for so_dong, ban_ghi in enumerate(ds_ban_ghi, start=2):
-        # Danh sách giá trị của dòng theo đúng thứ tự tiêu đề
-        ds_gia_tri = []
-        # Lấy 8 trường dữ liệu chuẩn của CCCD
-        for khoa, _ in CAC_COT_DU_LIEU:
-            # Đọc giá trị trường tương ứng từ BanGhi hoặc dict
-            ds_gia_tri.append(_lay_gia_tri(ban_ghi, khoa))
-        # Thêm tên file ảnh gốc (dùng bảng ánh xạ nếu có)
-        ds_gia_tri.append(_lay_ten_file_goc(ban_ghi, bang_ten_goc))
-        # Thêm nhãn nguồn dữ liệu (QR, OCR, Nhập tay hoặc AI)
-        ds_gia_tri.append(_hien_thi_nguon(ban_ghi))
-        # Chỉ thêm cột lý do cho hai sheet Cần xem lại và Chưa rõ
-        if co_cot_ly_do:
-            # Nối các lý do bằng dấu chấm phẩy
-            ds_gia_tri.append(_ghep_ly_do(ban_ghi))
+        # Lấy danh sách giá trị của dòng theo đúng thứ tự tiêu đề
+        ds_gia_tri = _tao_gia_tri_du_lieu(
+            ban_ghi,
+            bang_ten_goc=bang_ten_goc,
+            co_ly_do=co_cot_ly_do,
+        )
         # Ghi từng giá trị vào ô tương ứng
         for cot, gia_tri in enumerate(ds_gia_tri, start=1):
             # Lấy ô tại dòng và cột đang xét
@@ -451,22 +565,28 @@ def _tao_workbook(chac_chan, can_xem_lai, chua_ro, bang_ten_goc=None):
 
 
 # Sinh đường dẫn mặc định trong thư mục output/, không ghi đè file đã có
-def _tao_duong_dan_mac_dinh():
-    """Trả đường dẫn output/ket_qua_YYYYMMDD_HHMMSS[_n].xlsx chưa tồn tại."""
+def _tao_duong_dan_mac_dinh(duoi_file=".xlsx"):
+    """Trả đường dẫn output/ket_qua_YYYYMMDD_HHMMSS[_n]<đuôi> chưa tồn tại."""
     # Thư mục đầu ra cố định nằm trong dự án (đổi thành đường dẫn tuyệt đối cho rõ ràng)
     thu_muc = Path(THU_MUC_DAU_RA_MAC_DINH).resolve()
     # Tạo thư mục output/ nếu chưa có
     thu_muc.mkdir(parents=True, exist_ok=True)
     # Mốc thời gian đến từng giây để đặt tên file dễ nhận biết
     moc_thoi_gian = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Bảo đảm đuôi file luôn bắt đầu bằng dấu chấm
+    duoi = str(duoi_file or ".xlsx")
+    # Thêm dấu chấm nếu nơi gọi chỉ truyền "xlsx" hoặc "csv"
+    if not duoi.startswith("."):
+        # Chuẩn hóa thành ".xlsx"/".csv"
+        duoi = "." + duoi
     # Tên file ứng viên đầu tiên
-    ung_vien = thu_muc / f"ket_qua_{moc_thoi_gian}.xlsx"
+    ung_vien = thu_muc / f"ket_qua_{moc_thoi_gian}{duoi}"
     # Số thứ tự thêm vào nếu trùng tên trong cùng một giây
     so_thu = 2
     # Nếu file đã tồn tại thì thêm hậu tố _2, _3, ... để không ghi đè
     while ung_vien.exists():
         # Tạo tên mới chưa tồn tại
-        ung_vien = thu_muc / f"ket_qua_{moc_thoi_gian}_{so_thu}.xlsx"
+        ung_vien = thu_muc / f"ket_qua_{moc_thoi_gian}_{so_thu}{duoi}"
         # Tăng số thứ tự cho lần thử kế tiếp
         so_thu += 1
     # Trả về đường dẫn mặc định
@@ -474,12 +594,12 @@ def _tao_duong_dan_mac_dinh():
 
 
 # Chuẩn bị đường dẫn đích: mặc định trong output/, hoặc đường dẫn người gọi đưa
-def _chuan_bi_duong_dan(duong_dan=None):
+def _chuan_bi_duong_dan(duong_dan=None, duoi_file=".xlsx"):
     """Trả Path đích và tạo sẵn thư mục cha nếu cần."""
     # Không truyền đường dẫn thì dùng vị trí mặc định trong output/
     if duong_dan is None:
-        # Trả đường dẫn mặc định đã bảo đảm chưa tồn tại
-        return _tao_duong_dan_mac_dinh()
+        # Trả đường dẫn mặc định đã bảo đảm chưa tồn tại, đúng đuôi file
+        return _tao_duong_dan_mac_dinh(duoi_file)
     # Người gọi chỉ định đường dẫn cụ thể (thường dùng trong kiểm thử)
     dich = Path(duong_dan)
     # Tạo thư mục cha của file đích nếu chưa tồn tại
@@ -537,6 +657,78 @@ def xuat_excel(
     return dich
 
 
+# Tạo nội dung file Excel .xlsx trong bộ nhớ để giao diện tải xuống
+def tao_bytes_excel(chac_chan, can_xem_lai, chua_ro, bang_ten_goc=None):
+    """Trả bytes workbook .xlsx 4 sheet; không ghi ra đĩa."""
+    # Tạo workbook đầy đủ 4 sheet trong bộ nhớ
+    wb = _tao_workbook(
+        chac_chan,
+        can_xem_lai,
+        chua_ro,
+        bang_ten_goc=bang_ten_goc,
+    )
+    # Bọc trong try/finally để luôn đóng workbook sau khi dùng
+    try:
+        # Dùng bộ đệm bytes thay cho file trên đĩa
+        with io.BytesIO() as bo_nho:
+            # Lưu workbook vào bộ đệm
+            wb.save(bo_nho)
+            # Trả về nội dung bytes của file .xlsx
+            return bo_nho.getvalue()
+    # Luôn giải phóng tài nguyên workbook dù thành công hay lỗi
+    finally:
+        # Đóng workbook trong bộ nhớ
+        wb.close()
+
+
+# Hàm xuất danh sách bản ghi ra file CSV UTF-8-SIG, dấu phân cách ";"
+def xuat_csv(
+    danh_sach,
+    duong_dan=None,
+    bang_ten_goc=None,
+    ten_nhom_mac_dinh=None,
+):
+    """Xuất danh sách bản ghi ra file .csv và trả về Path của file đã tạo.
+
+    - danh_sach: list[BanGhi] hoặc list[dict] (hoặc None); phần tử sai kiểu bị bỏ qua.
+    - duong_dan: None -> output/ket_qua_YYYYMMDD_HHMMSS.csv; có giá trị -> ghi đúng đường dẫn.
+    - bang_ten_goc: dict tùy chọn ánh xạ tên file tạm -> tên file ảnh gốc.
+    - ten_nhom_mac_dinh: tên cột Nhóm dùng khi bản ghi thiếu trạng thái hợp lệ.
+    """
+    # Xác định đường dẫn file đích, mặc định đuôi .csv
+    dich = _chuan_bi_duong_dan(duong_dan, duoi_file=".csv")
+    # Tạo sẵn nội dung CSV có BOM trong bộ nhớ trước khi ghi đĩa
+    du_lieu = tao_bytes_csv(
+        danh_sach,
+        bang_ten_goc=bang_ten_goc,
+        ten_nhom_mac_dinh=ten_nhom_mac_dinh,
+    )
+    # Ghi ra file tạm cùng thư mục để nếu lỗi không làm hỏng file cũ
+    dich_tam = dich.with_name(f".{dich.name}.tam.csv")
+    # Bọc lỗi ghi file để dọn file tạm khi có sự cố
+    try:
+        # Ghi nội dung CSV vào file tạm
+        dich_tam.write_bytes(du_lieu)
+        # Thay thế file đích bằng file tạm sau khi ghi thành công
+        dich_tam.replace(dich)
+    # Có lỗi khi ghi thì dọn file tạm rồi trả lỗi lên cho nơi gọi
+    except Exception:
+        # Chỉ xóa file tạm nếu nó đã được tạo
+        if dich_tam.exists():
+            # Bọc lỗi xóa để không che mất lỗi gốc
+            try:
+                # Xóa file tạm còn sót
+                dich_tam.unlink()
+            # Không xóa được cũng không làm thay đổi lỗi gốc
+            except OSError:
+                # Bỏ qua lỗi dọn dẹp
+                pass
+        # Ném lại lỗi gốc để nơi gọi xử lý (không ghi log dữ liệu cá nhân)
+        raise
+    # Trả về đường dẫn file CSV đã tạo
+    return dich
+
+
 # Chạy thử demo với dữ liệu giả khi gọi trực tiếp file này
 if __name__ == "__main__":
     # Import mô hình và hàm tạo lý do để tạo dữ liệu giả
@@ -590,3 +782,10 @@ if __name__ == "__main__":
     # In thông tin file mẫu đã tạo, không in dữ liệu cá nhân
     print("Đã tạo file Excel mẫu:", duong_dan_file)
     print("Gồm 4 sheet: Tổng hợp, Chắc chắn, Cần xem lại, Chưa rõ.")
+    # Xuất thêm file CSV mẫu từ cùng dữ liệu giả, đủ 3 nhóm
+    duong_dan_csv = xuat_csv(
+        [ban_ghi_chac_chan, ban_ghi_can_xem_lai, ban_ghi_chua_ro]
+    )
+    # In thông tin file CSV mẫu đã tạo, không in dữ liệu cá nhân
+    print("Đã tạo file CSV mẫu:", duong_dan_csv)
+    print("CSV dùng UTF-8-SIG (có BOM), dấu phân cách ; và cột Nhóm.")
