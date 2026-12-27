@@ -80,6 +80,37 @@ def doc_anh(duong_dan):
     return anh
 
 
+# Ghi một mảng ảnh BGR ra file PNG (dùng cho trang PDF tạm của G13.01)
+def ghi_anh_png(duong_dan, anh):
+    """Ghi ảnh BGR ra file PNG; trả True nếu thành công, False nếu lỗi."""
+    # Không có ảnh thì coi như ghi thất bại
+    if anh is None:
+        # Trả False để nơi gọi biết không ghi được
+        return False
+    # Lấy logger chung để ghi loại lỗi, không ghi tên file (G11.01)
+    logger = cau_hinh_logger()
+    # Bọc các lỗi mã hóa/ghi file để không làm sập ứng dụng
+    try:
+        # Mã hóa ảnh BGR thành bộ đệm PNG trong bộ nhớ
+        thanh_cong, bo_nho_png = cv2.imencode(".png", anh)
+        # Không mã hóa được thì coi như thất bại
+        if not thanh_cong:
+            # Ghi log ngắn gọn, không kèm tên file
+            logger.warning("Không mã hóa được ảnh PNG")
+            # Báo thất bại
+            return False
+        # Ghi bytes PNG ra đĩa (an toàn với đường dẫn có dấu tiếng Việt)
+        Path(duong_dan).write_bytes(bo_nho_png.tobytes())
+        # Ghi thành công
+        return True
+    # Bắt mọi lỗi bất ngờ khi mã hóa/ghi file
+    except Exception as loi:
+        # Chỉ ghi loại lỗi, không ghi đường dẫn/tên file (G11.01)
+        logger.warning("Không ghi được file ảnh PNG: %s", type(loi).__name__)
+        # Báo thất bại cho nơi gọi
+        return False
+
+
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
 if __name__ == "__main__":
     # Thư mục gốc dự án để tạo đường dẫn ảnh mẫu cho gọn

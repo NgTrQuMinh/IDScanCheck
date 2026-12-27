@@ -65,7 +65,8 @@ from app.app import (
 from core import exporter, pipeline
 from core.classifier import phan_loai, thu_thap_ly_do
 from core.models import BanGhi, tao_ly_do
-from config import CAU_HINH, MAU_NHOM
+from config import CAU_HINH, MAU_NHOM, SO_TRANG_PDF_TOI_DA
+from tests.pdf_gia import tao_pdf_mat_khau, tao_pdf_nhieu_trang
 
 # Đường dẫn tới file giao diện cần kiểm thử
 DUONG_DAN_APP = str(Path(__file__).resolve().parents[1] / "app" / "app.py")
@@ -355,7 +356,7 @@ def test_bo_qua_file_sai_loai_va_qua_dung_luong(mo_app):
     assert len(at.warning) == 1
     canh_bao = at.warning[0].value
     assert "sai_loai.txt" in canh_bao
-    assert "chỉ nhận ảnh JPG, JPEG hoặc PNG" in canh_bao
+    assert "chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF" in canh_bao
     assert "qua_5mb.jpg" in canh_bao
     assert "vượt quá 5 MB" in canh_bao
     # Chỉ có đúng một file tạm được tạo, file lỗi không được lưu
@@ -383,7 +384,7 @@ def test_file_sai_loai_va_qua_lon_bao_ca_hai_ly_do(mo_app):
     assert len(at.warning) == 1
     canh_bao = at.warning[0].value
     assert "sai_va_lon.txt" in canh_bao
-    assert "chỉ nhận ảnh JPG, JPEG hoặc PNG" in canh_bao
+    assert "chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF" in canh_bao
     assert "5.00 MB vượt quá 5 MB" in canh_bao
 
 
@@ -4197,3 +4198,266 @@ def test_g11_02_apptest_lo_moi_mac_dinh_che_lai(mo_app, monkeypatch):
     assert not at.exception
     assert at.toggle[0].value is True
     assert at.dataframe[0].value.iloc[0]["Số CCCD"] == "********0001"
+
+
+# G13.01: chỉ ô tải nhiều file nhận PDF; Thay ảnh vẫn chỉ nhận ảnh
+def test_g13_01_kiem_tra_file_cho_phep_pdf_chi_o_upload_nhieu():
+    """_kiem_tra_file cho phép PDF khi bật cờ, mặc định vẫn từ chối PDF."""
+    # Luồng Thay ảnh (mặc định): PDF bị từ chối với câu cũ
+    assert app_module._kiem_tra_file("ho_so.pdf", 100) == [
+        "chỉ nhận ảnh JPG, JPEG hoặc PNG"
+    ]
+    # Ô tải nhiều file: PDF hợp lệ (không phân biệt hoa/thường đuôi)
+    assert app_module._kiem_tra_file("ho_so.pdf", 100, cho_phep_pdf=True) == []
+    assert app_module._kiem_tra_file("HO_SO.PDF", 100, cho_phep_pdf=True) == []
+    # Ảnh vẫn hợp lệ bình thường khi bật cờ PDF
+    assert app_module._kiem_tra_file("anh.jpg", 100, cho_phep_pdf=True) == []
+    # File sai định dạng báo đúng câu mới của ô tải nhiều file
+    assert app_module._kiem_tra_file("sai.txt", 100, cho_phep_pdf=True) == [
+        "chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF"
+    ]
+    # PDF quá dung lượng vẫn bị từ chối kèm lý do MB
+    ly_do = app_module._kiem_tra_file(
+        "ho_so.pdf", DUNG_LUONG_TOI_DA_BYTE + 1, cho_phep_pdf=True
+    )
+    assert len(ly_do) == 1
+    assert "vượt quá 5 MB" in ly_do[0]
+
+
+# G13.01: tải PDF nhiều trang -> mỗi trang thành PNG tạm, tên gốc có số trang
+def test_g13_01_tai_pdf_nhieu_trang_luu_thanh_cac_trang_png_tam(mo_app, tmp_path):
+    """Upload PDF 2 trang: lưu 2 PNG tạm, tên gốc dạng 'tên.pdf - trang k'."""
+    # Tạo PDF 2 trang giả
+    pdf_bytes = tao_pdf_nhieu_trang(tmp_path / "nguon.pdf", 2).read_bytes()
+    # Mở ứng dụng và kiểm tra gợi ý ô tải file nêu PDF, giới hạn trang và thời gian
+    at = mo_app()
+    help_upload = at.file_uploader[0].proto.help
+    assert "JPG, JPEG, PNG hoặc PDF" in help_upload
+    assert f"tối đa {SO_TRANG_PDF_TOI_DA} trang" in help_upload
+    assert "7–8 giây" in help_upload
+    # Tải PDF lên ô tải nhiều file
+    at.file_uploader[0].set_value(
+        [("ho_so.pdf", pdf_bytes, "application/pdf")]
+    )
+    at.run(timeout=30)
+    assert not at.exception
+    # Báo đủ 2 trang hợp lệ
+    assert at.success[0].value == "Đã chọn 2 ảnh hợp lệ và lưu tạm xong."
+    ds_muc = at.session_state["anh_tam"]
+    # Mỗi trang là một mục với tên gốc kèm số trang
+    assert [muc["ten_goc"] for muc in ds_muc] == [
+        "ho_so.pdf - trang 1",
+        "ho_so.pdf - trang 2",
+    ]
+    # Thư mục tạm chỉ chứa 2 file PNG, không còn file PDF gốc
+    thu_muc = Path(at.session_state["thu_muc_tam"])
+    ds_file_tam = sorted(thu_muc.iterdir())
+    assert sorted(Path(muc["duong_dan_tam"]).name for muc in ds_muc) == [
+        p.name for p in ds_file_tam
+    ]
+    assert len(ds_file_tam) == 2
+    for duong_dan_png in ds_file_tam:
+        assert duong_dan_png.suffix.lower() == ".png"
+        assert duong_dan_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    for muc in ds_muc:
+        assert muc["kich_thuoc"] > 0
+
+
+# G13.01: PDF hỏng/có mật khẩu/quá trang bị bỏ qua kèm cảnh báo tiếng Việt
+def test_g13_01_tai_pdf_loi_bao_tieng_viet_va_khong_de_file_tam(
+    mo_app, tmp_path
+):
+    """PDF hỏng, mật khẩu, quá 10 trang: bỏ qua, cảnh báo rõ, không để file tạm."""
+    # Nội dung PDF hỏng và PDF có mật khẩu/quá số trang giả
+    pdf_hong = b"day khong phai file pdf"
+    pdf_mat_khau = tao_pdf_mat_khau(
+        tmp_path / "nguon_mat_khau.pdf", mat_khau="matkhau"
+    ).read_bytes()
+    pdf_qua_trang = tao_pdf_nhieu_trang(
+        tmp_path / "nguon_qua_trang.pdf", SO_TRANG_PDF_TOI_DA + 1
+    ).read_bytes()
+    # Mở ứng dụng và tải cả 3 file lỗi cùng lúc
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("hong.pdf", pdf_hong, "application/pdf"),
+            ("mat_khau.pdf", pdf_mat_khau, "application/pdf"),
+            ("qua_trang.pdf", pdf_qua_trang, "application/pdf"),
+        ]
+    )
+    at.run(timeout=30)
+    assert not at.exception
+    # Không có file tạm nào được lưu và thư mục tạm được dọn
+    assert at.session_state["anh_tam"] == []
+    assert at.session_state["thu_muc_tam"] is None
+    # Thông báo tổng: 0 hợp lệ, 3 bị bỏ qua
+    assert _co_thong_bao(at, "Đã chọn 3 ảnh: 0 ảnh hợp lệ, 3 ảnh bị bỏ qua.")
+    # Cảnh báo tiếng Việt rõ từng file, không lộ chi tiết kỹ thuật
+    assert len(at.warning) == 1
+    canh_bao = at.warning[0].value
+    assert "hong.pdf: không đọc được file PDF" in canh_bao
+    assert "mat_khau.pdf: không đọc được file PDF" in canh_bao
+    assert (
+        f"qua_trang.pdf: file PDF có nhiều hơn {SO_TRANG_PDF_TOI_DA} trang"
+        in canh_bao
+    )
+    assert "PdfiumError" not in canh_bao
+
+
+# G13.01: trộn ảnh hợp lệ với PDF hỏng vẫn giữ ảnh, không để lại file PDF tạm
+def test_g13_01_tron_anh_hop_le_voi_pdf_hong_khong_de_pdf_tam(mo_app):
+    """Upload ảnh hợp lệ + PDF hỏng: chỉ lưu ảnh, thư mục tạm không có file PDF."""
+    # Mở ứng dụng và tải 1 ảnh hợp lệ cùng 1 PDF hỏng
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("ok.jpg", b"noi-dung-anh", "image/jpeg"),
+            ("hong.pdf", b"khong phai pdf", "application/pdf"),
+        ]
+    )
+    at.run(timeout=30)
+    assert not at.exception
+    # Chỉ ảnh hợp lệ được lưu tạm với tên gốc ban đầu
+    ds_muc = at.session_state["anh_tam"]
+    assert len(ds_muc) == 1
+    assert ds_muc[0]["ten_goc"] == "ok.jpg"
+    # Cảnh báo nêu đúng PDF bị bỏ qua
+    canh_bao = at.warning[0].value
+    assert "hong.pdf: không đọc được file PDF" in canh_bao
+    # Thư mục tạm chỉ còn đúng file ảnh, không có PDF/PNG tạm nào khác
+    thu_muc = Path(at.session_state["thu_muc_tam"])
+    assert [p.name for p in thu_muc.iterdir()] == ["001_ok.jpg"]
+
+
+# G13.01: render PDF ném lỗi bất ngờ thì finally vẫn xóa PDF gốc tạm
+def test_g13_01_pdf_render_loi_bat_ngo_van_xoa_pdf_tam(mo_app, tmp_path, monkeypatch):
+    """pdf_thanh_anh ném lỗi: vẫn dọn PDF tạm, ảnh hợp lệ khác không bị ảnh hưởng."""
+    # Nội dung PDF 2 trang giả
+    pdf_bytes = tao_pdf_nhieu_trang(tmp_path / "nguon.pdf", 2).read_bytes()
+
+    # Hàm chuyển PDF giả lập ném lỗi bất ngờ
+    def _render_loi(duong_dan):
+        raise RuntimeError("loi render gia lap")
+
+    # Gắn hàm chuyển PDF lỗi vào module gốc để app dùng khi chạy lại script
+    from core import pdf_io
+
+    monkeypatch.setattr(pdf_io, "pdf_thanh_anh", _render_loi)
+    # Mở ứng dụng, tải ảnh hợp lệ trước rồi PDF lỗi
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("ok.jpg", b"noi-dung-anh", "image/jpeg"),
+            ("loi.pdf", pdf_bytes, "application/pdf"),
+        ]
+    )
+    at.run(timeout=30)
+    assert not at.exception
+    # Ảnh hợp lệ vẫn được lưu, PDF lỗi bị bỏ qua kèm cảnh báo
+    assert [muc["ten_goc"] for muc in at.session_state["anh_tam"]] == ["ok.jpg"]
+    assert "loi.pdf: không đọc được file PDF" in at.warning[0].value
+    # PDF tạm đã bị xóa trong finally: thư mục chỉ còn file ảnh
+    thu_muc = Path(at.session_state["thu_muc_tam"])
+    assert [p.name for p in thu_muc.iterdir()] == ["001_ok.jpg"]
+
+
+# G13.01: ghi PNG trang PDF lỗi giữa chừng -> dọn các trang đã ghi dở
+def test_g13_01_ghi_png_loi_giua_chung_don_trang_do_dang(
+    mo_app, tmp_path, monkeypatch
+):
+    """Trang 1 ghi được, trang 2 lỗi: xóa trang 1 đã ghi, không để file rác."""
+    # PDF 2 trang giả
+    pdf_bytes = tao_pdf_nhieu_trang(tmp_path / "ba_trang.pdf", 2).read_bytes()
+    # Hàm ghi PNG gốc và bộ đếm số lần gọi
+    ghi_png_goc = app_module.ghi_anh_png
+    cac_lan_ghi = []
+    thu_muc_pdf = []
+
+    # Hàm ghi giả: lần đầu ghi thật, từ lần hai trả False
+    def _ghi_loi_trang_hai(duong_dan, anh):
+        # Ghi nhận lời gọi và thư mục chứa PNG tạm
+        cac_lan_ghi.append(Path(duong_dan))
+        if not thu_muc_pdf:
+            thu_muc_pdf.append(Path(duong_dan).parent)
+        # Trang thứ hai trở đi giả lập ghi thất bại
+        if len(cac_lan_ghi) >= 2:
+            return False
+        # Trang đầu ghi bình thường bằng hàm gốc
+        return ghi_png_goc(duong_dan, anh)
+
+    # Gắn hàm ghi PNG giả vào module gốc để app dùng khi chạy lại script
+    from core import image_io
+
+    monkeypatch.setattr(image_io, "ghi_anh_png", _ghi_loi_trang_hai)
+    # Mở ứng dụng, tải ảnh hợp lệ trước rồi PDF 2 trang
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [
+            ("ok.jpg", b"noi-dung-anh", "image/jpeg"),
+            ("ba_trang.pdf", pdf_bytes, "application/pdf"),
+        ]
+    )
+    at.run(timeout=30)
+    assert not at.exception
+    # Chỉ ảnh hợp lệ được giữ; PDF bị bỏ qua kèm cảnh báo rõ
+    assert [muc["ten_goc"] for muc in at.session_state["anh_tam"]] == ["ok.jpg"]
+    assert "ba_trang.pdf: không lưu được ảnh tạm từ PDF" in at.warning[0].value
+    # Đã thử ghi trang 1 rồi thất bại ở trang 2
+    assert len(cac_lan_ghi) == 2
+    # Trang 1 đã ghi dở bị xóa: thư mục chỉ còn file ảnh
+    thu_muc = Path(at.session_state["thu_muc_tam"])
+    assert thu_muc == thu_muc_pdf[0]
+    assert [p.name for p in thu_muc.iterdir()] == ["001_ok.jpg"]
+
+
+# G13.01: giao diện hiển thị đúng tên trang PDF và tiến độ theo trang
+def test_g13_01_tai_pdf_hien_thi_ten_trang_va_tien_do_theo_trang(
+    mo_app, tmp_path, monkeypatch
+):
+    """PDF 2 trang chạy pipeline giả: bảng hiển thị 'tên.pdf - trang k', tiến độ 2/2."""
+    # PDF 2 trang giả
+    pdf_bytes = tao_pdf_nhieu_trang(tmp_path / "ho_so.pdf", 2).read_bytes()
+    # Các lần callback tiến độ nhận được
+    cac_lan_goi = []
+
+    # Pipeline giả trả một bản ghi cho mỗi file tạm (là mỗi trang PDF)
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Danh sách đường dẫn PNG tạm của 2 trang
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Kết quả 3 nhóm rỗng
+        ket_qua = {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+        # Tạo bản ghi giả theo thứ tự trang
+        for vi_tri, duong_dan in enumerate(ds_duong_dan, start=1):
+            # Bản ghi nhóm chắc chắn, tên file tạm (app sẽ đổi lại tên gốc)
+            ban_ghi = BanGhi(
+                ten_file=Path(duong_dan).name, trang_thai="chac_chan"
+            )
+            ket_qua["chac_chan"].append(ban_ghi)
+            if callback_tien_do is not None:
+                # Gọi callback theo tiến độ từng trang
+                callback_tien_do(vi_tri, len(ds_duong_dan), ban_ghi)
+                cac_lan_goi.append(vi_tri)
+        return ket_qua
+
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng, tải PDF 2 trang rồi bấm bắt đầu trích xuất
+    at = mo_app()
+    at.file_uploader[0].set_value(
+        [("ho_so.pdf", pdf_bytes, "application/pdf")]
+    )
+    at.run(timeout=30)
+    at.button[0].click()
+    at.run(timeout=30)
+    assert not at.exception
+    # Pipeline nhận đủ 2 đường dẫn PNG tạm (mỗi trang một ảnh)
+    assert cac_lan_goi == [1, 2]
+    # Bảng kết quả hiển thị tên gốc theo trang thay cho tên file tạm
+    du_lieu = at.dataframe[0].value
+    assert list(du_lieu[COT_TEN_FILE]) == [
+        "ho_so.pdf - trang 1",
+        "ho_so.pdf - trang 2",
+    ]
+    # Thanh tiến độ báo xử lý xong cả 2 trang
+    assert "Đã xử lý 2/2 ảnh" in at.get("progress")[0].proto.text

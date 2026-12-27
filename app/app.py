@@ -21,10 +21,12 @@ import streamlit as st
 from config import (
     CAU_HINH,
     DINH_DANG_ANH_CHO_PHEP,
+    DINH_DANG_PDF_CHO_PHEP,
     DUNG_LUONG_TOI_DA_BYTE,
     DUNG_LUONG_TOI_DA_MB,
     MAU_NHOM,
     NGUONG_TIN_CAY_OCR,
+    SO_TRANG_PDF_TOI_DA,
     TEN_NHOM,
 )
 
@@ -41,6 +43,10 @@ from core.exporter import (
 
 # Dùng mẫu LyDo chuẩn của G7 khi cần thêm lý do L10 cho bản ghi
 from core.models import tao_ly_do
+
+# G13.01: ghi ảnh trang PDF ra PNG tạm và chuyển PDF thành ảnh trong bộ nhớ
+from core.image_io import ghi_anh_png
+from core.pdf_io import pdf_thanh_anh
 
 # Dùng kiểm tra số CCCD 12 chữ số của G7 để biết nhóm trùng hợp lệ
 from core.validators import kiem_tra_so_cccd
@@ -2951,16 +2957,33 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
 
 
 # Kiểm tra loại file và dung lượng, trả danh sách lý do bỏ qua (rỗng = hợp lệ)
-def _kiem_tra_file(ten_file, dung_luong):
+def _kiem_tra_file(ten_file, dung_luong, cho_phep_pdf=False):
+    """Trả lý do bỏ qua; cho_phep_pdf=True (chỉ ô tải nhiều file) mới nhận PDF."""
     # Danh sách lý do tiếng Việt của file này
     ds_ly_do = []
     # Lấy đuôi file chữ thường để so với danh sách cho phép trong config.py
     duoi = Path(ten_file).suffix.lower()
-    # Danh sách định dạng cho phép cũng chuyển về chữ thường cho chắc chắn
-    dinh_dang_cho_phep = tuple(str(dinh_dang).lower() for dinh_dang in DINH_DANG_ANH_CHO_PHEP)
-    # File sai đuôi thì ghi rõ chỉ nhận ảnh JPG, JPEG hoặc PNG
+    # Danh sách định dạng ảnh cho phép cũng chuyển về chữ thường cho chắc chắn
+    dinh_dang_anh_cho_phep = tuple(
+        str(dinh_dang).lower() for dinh_dang in DINH_DANG_ANH_CHO_PHEP
+    )
+    # G13.01: ô tải nhiều file nhận thêm PDF; ô Thay ảnh vẫn chỉ nhận ảnh
+    if cho_phep_pdf:
+        # Gộp ảnh và PDF được phép
+        dinh_dang_cho_phep = dinh_dang_anh_cho_phep + tuple(
+            str(dinh_dang).lower() for dinh_dang in DINH_DANG_PDF_CHO_PHEP
+        )
+        # Câu thông báo khi sai định dạng ở ô tải nhiều file
+        cau_sai_dinh_dang = "chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF"
+    # Luồng Thay ảnh: giữ nguyên chỉ nhận ảnh như trước G13.01
+    else:
+        # Chỉ cho phép ảnh
+        dinh_dang_cho_phep = dinh_dang_anh_cho_phep
+        # Câu thông báo khi sai định dạng ở ô Thay ảnh
+        cau_sai_dinh_dang = "chỉ nhận ảnh JPG, JPEG hoặc PNG"
+    # File sai đuôi thì ghi rõ định dạng được nhận
     if duoi not in dinh_dang_cho_phep:
-        ds_ly_do.append("chỉ nhận ảnh JPG, JPEG hoặc PNG")
+        ds_ly_do.append(cau_sai_dinh_dang)
     # File vượt dung lượng tối đa lấy từ config.py thì ghi rõ số MB
     if dung_luong > DUNG_LUONG_TOI_DA_BYTE:
         ds_ly_do.append(
@@ -2996,8 +3019,163 @@ def _xoa_trang_thai_tai_anh():
     _xoa_ket_qua_xu_ly()
 
 
+# Kiểm tra tên file có phải PDF được phép hay không (G13.01)
+def _la_ten_file_pdf(ten_file):
+    """Trả True nếu tên file có đuôi PDF thuộc danh sách cho phép."""
+    # So đuôi chữ thường với danh sách PDF trong config.py
+    return Path(str(ten_file)).suffix.lower() in tuple(
+        str(dinh_dang).lower() for dinh_dang in DINH_DANG_PDF_CHO_PHEP
+    )
+
+
+# G13.01: lưu PDF tạm, chuyển từng trang thành PNG tạm rồi luôn xóa PDF tạm
+def _luu_pdf_thanh_anh_tam(tep, thu_muc, thu_tu, ten_file, ds_canh_bao):
+    """Trả danh sách mục ảnh tạm cho từng trang PDF; lỗi thì cảnh báo và bỏ qua."""
+    # Các mục ảnh tạm của PDF này
+    ds_muc = []
+    # Đọc nội dung PDF đã tải lên
+    try:
+        # Streamlit UploadedFile có getvalue()
+        noi_dung = tep.getvalue()
+    # Không đọc được file thì báo rõ và bỏ qua
+    except Exception:
+        # Ghi cảnh báo tiếng Việt
+        ds_canh_bao.append(f"Bỏ qua {ten_file}: không đọc được file tải lên.")
+        # Trả danh sách rỗng
+        return ds_muc
+    # Phòng thủ kiểm tra lại dung lượng thật của nội dung đọc được
+    if len(noi_dung) > DUNG_LUONG_TOI_DA_BYTE:
+        # Ghi cảnh báo vượt dung lượng
+        ds_canh_bao.append(
+            f"Bỏ qua {ten_file}: dung lượng {_hien_thi_mb(len(noi_dung))} MB "
+            f"vượt quá {DUNG_LUONG_TOI_DA_MB} MB."
+        )
+        # Trả danh sách rỗng
+        return ds_muc
+    # Ghi PDF gốc vào file tạm để pypdfium2 đọc theo đường dẫn
+    duong_dan_pdf_tam = Path(thu_muc) / f"{thu_tu:03d}_{ten_file}"
+    # Bọc bước ghi PDF tạm để dọn file dở dang khi lỗi
+    try:
+        # Ghi nội dung PDF xuống thư mục tạm
+        duong_dan_pdf_tam.write_bytes(noi_dung)
+    # Không ghi được PDF tạm
+    except Exception:
+        # Xóa file dở dang nếu có
+        try:
+            # Bỏ qua nếu file chưa được tạo
+            duong_dan_pdf_tam.unlink(missing_ok=True)
+        # Bỏ qua lỗi xóa file
+        except OSError:
+            # Không làm gì thêm
+            pass
+        # Ghi cảnh báo tiếng Việt
+        ds_canh_bao.append(f"Bỏ qua {ten_file}: không đọc hoặc lưu được file tạm.")
+        # Trả danh sách rỗng
+        return ds_muc
+    # Chuyển từng trang PDF thành ảnh trong bộ nhớ; luôn xóa PDF tạm bằng finally
+    try:
+        # Bọc riêng lời gọi chuyển PDF để lỗi bất ngờ không làm sập app
+        try:
+            # Render toàn bộ trang thành ảnh BGR (tối đa 10 trang, 200 dpi)
+            ds_trang, ma_loi_pdf = pdf_thanh_anh(duong_dan_pdf_tam)
+        # Lỗi bất ngờ ngoài dự phòng của hàm chuyển PDF
+        except Exception:
+            # Coi như không đọc được PDF
+            ds_trang, ma_loi_pdf = [], "khong_doc_duoc"
+    # Luôn xóa PDF gốc tạm dù chuyển thành công hay lỗi
+    finally:
+        # Thử xóa file PDF tạm, bỏ qua lỗi hệ thống
+        try:
+            # Xóa PDF tạm đã ghi ở trên
+            duong_dan_pdf_tam.unlink(missing_ok=True)
+        # Bỏ qua lỗi xóa file
+        except OSError:
+            # Không làm gì thêm
+            pass
+    # PDF quá số trang: báo rõ giới hạn và bỏ qua
+    if ma_loi_pdf == "qua_so_trang":
+        # Ghi cảnh báo tiếng Việt nêu rõ số trang tối đa
+        ds_canh_bao.append(
+            f"Bỏ qua {ten_file}: file PDF có nhiều hơn {SO_TRANG_PDF_TOI_DA} trang, "
+            f"chỉ xử lý tối đa {SO_TRANG_PDF_TOI_DA} trang."
+        )
+        # Trả danh sách rỗng
+        return ds_muc
+    # PDF hỏng/rỗng/có mật khẩu: báo rõ và bỏ qua
+    if ma_loi_pdf is not None or not ds_trang:
+        # Ghi cảnh báo tiếng Việt
+        ds_canh_bao.append(
+            f"Bỏ qua {ten_file}: không đọc được file PDF "
+            "(hỏng, có mật khẩu hoặc không phải PDF)."
+        )
+        # Trả danh sách rỗng
+        return ds_muc
+    # Phần tên PDF không kèm đuôi để đặt tên PNG tạm
+    ten_than = Path(ten_file).stem or "tai_lieu"
+    # Các trang đã ghi PNG thành công: (đường dẫn, tên gốc từng trang)
+    ds_trang_moi = []
+    # Các đường dẫn PNG đã chạm tới để dọn nếu có lỗi giữa chừng
+    ds_duong_dan_da_ghi = []
+    # Ghi từng trang thành PNG tạm; lỗi thì dọn sạch các trang dở dang
+    try:
+        # Duyệt lần lượt từng trang kèm số thứ tự 1-based
+        for so_trang, anh_trang in enumerate(ds_trang, start=1):
+            # Tên file PNG tạm duy nhất theo file tải lên và số trang
+            duong_dan_png = (
+                Path(thu_muc)
+                / f"{thu_tu:03d}_{ten_than}_trang_{so_trang}.png"
+            )
+            # Ghi nhận đường dẫn để dọn nếu lỗi
+            ds_duong_dan_da_ghi.append(duong_dan_png)
+            # Ghi ảnh trang ra PNG; thất bại thì coi như lỗi cả PDF này
+            if not ghi_anh_png(duong_dan_png, anh_trang):
+                # Ném lỗi để nhảy vào khối dọn dẹp bên dưới
+                raise OSError("ghi_anh_png_that_bai")
+            # Lưu tên gốc dạng "tên.pdf - trang k" cho giao diện
+            ten_goc_trang = f"{ten_file} - trang {so_trang}"
+            # Ghi nhận trang đã lưu thành công
+            ds_trang_moi.append((duong_dan_png, ten_goc_trang))
+    # Lỗi khi ghi PNG trang
+    except Exception:
+        # Xóa mọi PNG dở dang đã tạo cho PDF này
+        for duong_dan_png in ds_duong_dan_da_ghi:
+            # Bỏ qua lỗi xóa từng file
+            try:
+                # Xóa file PNG nếu tồn tại
+                duong_dan_png.unlink(missing_ok=True)
+            # Bỏ qua lỗi xóa file
+            except OSError:
+                # Sang file kế tiếp
+                continue
+        # Ghi cảnh báo tiếng Việt
+        ds_canh_bao.append(f"Bỏ qua {ten_file}: không lưu được ảnh tạm từ PDF.")
+        # Trả danh sách rỗng
+        return ds_muc
+    # Tạo mục ảnh tạm cho từng trang đã ghi thành công
+    for duong_dan_png, ten_goc_trang in ds_trang_moi:
+        # Lấy kích thước PNG tạm, lỗi thì coi như 0 byte
+        try:
+            # Đọc kích thước file PNG trên đĩa
+            kich_thuoc = duong_dan_png.stat().st_size
+        # Không đọc được kích thước
+        except OSError:
+            # Dùng giá trị an toàn
+            kich_thuoc = 0
+        # Thêm mục theo đúng cấu trúc ảnh tạm của phiên
+        ds_muc.append(
+            {
+                "ten_goc": ten_goc_trang,
+                "duong_dan_tam": str(duong_dan_png),
+                "kich_thuoc": kich_thuoc,
+            }
+        )
+    # Trả các mục ảnh tạm của PDF
+    return ds_muc
+
+
 # Lưu tạm toàn bộ file người dùng vừa chọn vào thư mục tạm của phiên
 def _luu_anh_tam(danh_sach_file):
+    """Lưu ảnh/PDF đã chọn thành file tạm; PDF được tách thành từng trang PNG (G13.01)."""
     # Xóa thư mục tạm cũ để không lẫn file của lần chọn trước
     _xoa_thu_muc(st.session_state.get(KHOA_THU_MUC_TAM))
     # Danh sách file thay đổi thì kết quả xử lý cũ không còn đúng nữa
@@ -3016,11 +3194,19 @@ def _luu_anh_tam(danh_sach_file):
             dung_luong = int(getattr(tep, "size", 0) or 0)
         except (TypeError, ValueError):
             dung_luong = 0
-        # Kiểm tra loại file và dung lượng trước khi ghi tạm
-        ds_ly_do = _kiem_tra_file(ten_file, dung_luong)
+        # Kiểm tra loại file và dung lượng trước khi ghi tạm (cho phép PDF)
+        ds_ly_do = _kiem_tra_file(ten_file, dung_luong, cho_phep_pdf=True)
         # File không hợp lệ thì ghi cảnh báo rõ lý do nhưng không dừng cả lô
         if ds_ly_do:
             ds_canh_bao.append(f"Bỏ qua {ten_file}: {', '.join(ds_ly_do)}.")
+            continue
+        # G13.01: PDF được tách thành từng trang PNG tạm (không giữ PDF gốc)
+        if _la_ten_file_pdf(ten_file):
+            # Chuyển PDF thành các mục ảnh tạm theo trang
+            ds_anh_tam.extend(
+                _luu_pdf_thanh_anh_tam(tep, thu_muc, thu_tu, ten_file, ds_canh_bao)
+            )
+            # Sang file kế tiếp
             continue
         # Tạo đường dẫn file tạm nằm chắc trong thư mục tạm
         duong_dan_tam = Path(thu_muc) / f"{thu_tu:03d}_{ten_file}"
@@ -3181,7 +3367,7 @@ def _chay_giao_dien():
             # Tiêu đề của bước 1
             st.markdown("### 1. Tải ảnh")
             # Mô tả ngắn cách thực hiện bước 1
-            st.write("Kéo thả hoặc chọn ảnh CCCD cần kiểm tra.")
+            st.write("Kéo thả hoặc chọn ảnh CCCD hoặc file PDF cần kiểm tra.")
 
         # Cột 2: hướng dẫn bước kiểm tra kết quả
         with cot_2:
@@ -3206,8 +3392,10 @@ def _chay_giao_dien():
         accept_multiple_files=True,  # Cho phép chọn nhiều file trong một lần
         key="o_tai_anh_cccd",  # Khóa cố định để Streamlit giữ file qua các lần rerun
         help=(  # Dòng gợi ý ngắn ngay dưới nhãn ô tải ảnh
-            "Chỉ nhận ảnh JPG, JPEG, PNG; "
-            f"mỗi ảnh tối đa {DUNG_LUONG_TOI_DA_MB} MB."
+            "Chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF "
+            f"(PDF tối đa {SO_TRANG_PDF_TOI_DA} trang); "
+            f"mỗi file tối đa {DUNG_LUONG_TOI_DA_MB} MB. "
+            "PDF nhiều trang xử lý chậm hơn (khoảng 7–8 giây mỗi trang OCR)."
         ),
     )
 
@@ -3249,9 +3437,9 @@ def _chay_giao_dien():
             # Gom cảnh báo thành một khối gạch đầu dòng dễ đọc
             st.warning("\n".join(f"- {canh_bao}" for canh_bao in ds_canh_bao))
         else:
-            # Tất cả file đều hợp lệ và đã được lưu tạm
+            # Tất cả file đều hợp lệ và đã được lưu tạm (PDF tính theo trang)
             st.success(
-                f"Đã chọn {len(danh_sach_file)} ảnh hợp lệ và lưu tạm xong."
+                f"Đã chọn {len(ds_anh_tam)} ảnh hợp lệ và lưu tạm xong."
             )
 
     # --- G8.06: Nút bắt đầu trích xuất và thanh tiến độ ---

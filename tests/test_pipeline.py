@@ -14,8 +14,13 @@ from pathlib import Path
 
 import pytest
 
+from config import SO_TRANG_PDF_TOI_DA
 from core import pipeline
 from core.models import BanGhi, tao_ly_do
+from tests.pdf_gia import (
+    tao_pdf_mat_khau,
+    tao_pdf_nhieu_trang,
+)
 
 # Số CCCD giả hợp lệ: Nam sinh năm 1990 (chữ số thứ 4 là 0, 2 số cuối năm là 90)
 SO_CCCD_MAU = "001090000001"
@@ -1138,3 +1143,198 @@ def test_g11_02_tach_co_hien_day_du_khoi_danh_sach_duong_dan():
     )
     # Chỉ truyền mỗi cờ thì danh sách ảnh rỗng, main sẽ in hướng dẫn
     assert main._tach_tham_so(["--hien-day-du"]) == ([], True)
+
+# G13.01: PDF nhiều trang -> mỗi trang một bản ghi, tiến độ tính theo trang
+def test_g13_01_process_nhieu_pdf_nhieu_trang_va_anh_giu_thu_tu_tien_do(
+    tmp_path, monkeypatch
+):
+    """Lô 1 ảnh + PDF 2 trang: 3 bản ghi đúng thứ tự, callback tiến độ theo trang."""
+    # Ảnh đầu vào và PDF 2 trang trắng giả
+    file_anh = _tao_file(tmp_path, "anh.jpg")
+    file_pdf = tao_pdf_nhieu_trang(tmp_path / "ho_so.pdf", 2)
+    # Mock đọc ảnh/đánh giá ảnh cho cả ảnh thường lẫn trang PDF
+    _chuan_bi_anh_gia(monkeypatch)
+    # QR khác số CCCD giữa ảnh và trang 1; trang 2 không có QR -> nhánh OCR
+    qr_2 = "002095000002||Nguyễn Văn Bình|20051995|Nam|Số 2 đường Mẫu, Hà Nội|02022022"
+    # Lần lượt kết quả doc_qr theo thứ tự: ảnh, trang 1, trang 2
+    ds_qr = iter([(QR_MAU, "goc"), (qr_2, "goc"), (None, None)])
+    # Gắn mock đọc QR theo kịch bản
+    monkeypatch.setattr(pipeline, "doc_qr", lambda anh: next(ds_qr))
+    # Mock nhánh OCR thành công cho trang 2, số CCCD khác để không bị L10
+    monkeypatch.setattr(pipeline, "preprocess", lambda anh, *a, **k: (object(), []))
+    monkeypatch.setattr(
+        pipeline,
+        "ocr_anh",
+        lambda anh: [{"text": "Họ tên: Nguyễn Văn An", "do_tin_cay": 0.95}],
+    )
+    monkeypatch.setattr(pipeline, "sap_xep_dong", lambda ket_qua: list(ket_qua))
+
+    # Hàm tách trường giả trả bản ghi OCR khác số CCCD với QR
+    def _tach_gia(cac_dong, ten_file=""):
+        # Tạo bản ghi OCR với số CCCD khác, hợp lệ theo giới tính/năm sinh
+        return _ban_ghi_ocr_mau(
+            ten_file=ten_file,
+            so_cccd="003097000003",
+            ngay_sinh="20/05/1997",
+        )
+
+    monkeypatch.setattr(pipeline, "tach_truong_tu_ocr", _tach_gia)
+    # Ghi lại các lần callback
+    cac_lan_goi = []
+
+    # Callback ghi (số đã xong, tổng số đơn vị theo trang, tên file)
+    def _callback(da_xong, tong_so, ban_ghi):
+        cac_lan_goi.append((da_xong, tong_so, ban_ghi.ten_file))
+
+    # Chạy cả lô theo thứ tự ảnh trước, PDF sau
+    ket_qua = pipeline.process_nhieu(
+        [file_anh, file_pdf], callback_tien_do=_callback
+    )
+    # Tổng đơn vị tiến độ = 1 ảnh + 2 trang PDF
+    assert cac_lan_goi == [
+        (1, 3, "anh.jpg"),
+        (2, 3, "ho_so.pdf - trang 1"),
+        (3, 3, "ho_so.pdf - trang 2"),
+    ]
+    # Bản ghi QR rõ ở chac_chan, bản ghi OCR ở can_xem_lai
+    assert [bg.ten_file for bg in ket_qua["chac_chan"]] == [
+        "anh.jpg",
+        "ho_so.pdf - trang 1",
+    ]
+    assert [bg.ten_file for bg in ket_qua["can_xem_lai"]] == [
+        "ho_so.pdf - trang 2"
+    ]
+    assert ket_qua["chua_ro"] == []
+
+
+# G13.01: trang PDF trắng/mặt sau không sập, ra chua_ro + L02 như dự kiến
+def test_g13_01_process_nhieu_pdf_trang_trang_ra_chua_ro_L02(tmp_path, monkeypatch):
+    """PDF 2 trang trắng: không sập, mỗi trang một bản ghi chua_ro kèm L02."""
+    # PDF gồm 2 trang trắng
+    file_pdf = tao_pdf_nhieu_trang(tmp_path / "trang_trang.pdf", 2)
+    # Ảnh trang trắng không có cảnh báo chất lượng và không có QR
+    monkeypatch.setattr(pipeline, "danh_gia_anh", lambda anh: [])
+    monkeypatch.setattr(pipeline, "doc_qr", lambda anh: (None, None))
+    # Tiền xử lý vẫn ra ảnh nhưng OCR không đọc được dòng chữ nào
+    monkeypatch.setattr(pipeline, "preprocess", lambda anh, *a, **k: (object(), []))
+    monkeypatch.setattr(pipeline, "ocr_anh", lambda anh: [])
+    # Chạy pipeline không được văng ngoại lệ
+    ket_qua = pipeline.process_nhieu([file_pdf])
+    # Cả hai trang nằm ở chua_ro với L02, giữ thứ tự trang
+    assert ket_qua["chac_chan"] == []
+    assert ket_qua["can_xem_lai"] == []
+    assert [bg.ten_file for bg in ket_qua["chua_ro"]] == [
+        "trang_trang.pdf - trang 1",
+        "trang_trang.pdf - trang 2",
+    ]
+    for ban_ghi in ket_qua["chua_ro"]:
+        # Trạng thái chua_ro và đúng một lý do L02
+        assert ban_ghi.trang_thai == "chua_ro"
+        assert [ly["ma"] for ly in ban_ghi.ly_do] == ["L02"]
+        assert ban_ghi.ly_do[0]["thong_bao"] == pipeline.THONG_BAO_L02
+
+
+# G13.01: L10 vẫn chạy trên toàn lô gồm nhiều trang PDF
+def test_g13_01_process_nhieu_pdf_trung_cccd_giua_cac_trang_sinh_L10(
+    tmp_path, monkeypatch
+):
+    """Hai trang PDF cùng số CCCD: cả hai bị L10 và chuyển can_xem_lai."""
+    # PDF 2 trang
+    file_pdf = tao_pdf_nhieu_trang(tmp_path / "trung.pdf", 2)
+    # Không có cảnh báo chất lượng; cả hai trang đọc cùng một QR
+    monkeypatch.setattr(pipeline, "danh_gia_anh", lambda anh: [])
+    monkeypatch.setattr(pipeline, "doc_qr", lambda anh: (QR_MAU, "goc"))
+    # Chạy pipeline
+    ket_qua = pipeline.process_nhieu([file_pdf])
+    # Cả hai bản ghi chuyển sang can_xem_lai theo thứ tự trang
+    assert ket_qua["chac_chan"] == []
+    assert ket_qua["chua_ro"] == []
+    assert [bg.ten_file for bg in ket_qua["can_xem_lai"]] == [
+        "trung.pdf - trang 1",
+        "trung.pdf - trang 2",
+    ]
+    # Mỗi bản ghi có L10 nhắc tới trang còn lại
+    for ban_ghi, ten_kia in zip(
+        ket_qua["can_xem_lai"],
+        ["trung.pdf - trang 2", "trung.pdf - trang 1"],
+    ):
+        assert [ly["ma"] for ly in ban_ghi.ly_do] == ["L10"]
+        assert ten_kia in ban_ghi.ly_do[0]["thong_bao"]
+
+
+# G13.01: PDF quá số trang / hỏng / có mật khẩu / không tồn tại -> chua_ro + L03
+def test_g13_01_process_nhieu_pdf_loi_qua_trang_hong_mat_khau_khong_ton_tai(
+    tmp_path, monkeypatch
+):
+    """Các loại PDF lỗi trả một bản ghi chua_ro + L03 với thông báo tiếng Việt rõ."""
+    # PDF vượt quá số trang cho phép
+    file_qua_trang = tao_pdf_nhieu_trang(
+        tmp_path / "qua_trang.pdf", SO_TRANG_PDF_TOI_DA + 1
+    )
+    # PDF hỏng (nội dung rác)
+    file_hong = _tao_file(tmp_path, "hong.pdf", b"khong phai pdf")
+    # PDF có mật khẩu người dùng
+    file_mat_khau = tao_pdf_mat_khau(tmp_path / "mat_khau.pdf", mat_khau="matkhau")
+    # Đường dẫn PDF không tồn tại
+    file_khong_co = tmp_path / "khong_co.pdf"
+    # Ghi lại callback tiến độ để kiểm tra không bị treo
+    cac_lan_goi = []
+    # Chạy cả lô lỗi
+    ket_qua = pipeline.process_nhieu(
+        [file_qua_trang, file_hong, file_mat_khau, file_khong_co],
+        callback_tien_do=lambda da_xong, tong_so, ban_ghi: cac_lan_goi.append(
+            (da_xong, tong_so, ban_ghi.ten_file)
+        ),
+    )
+    # Không có bản ghi nào ở nhóm khác
+    assert ket_qua["chac_chan"] == []
+    assert ket_qua["can_xem_lai"] == []
+    # Đủ 4 bản ghi lỗi theo đúng thứ tự
+    assert [bg.ten_file for bg in ket_qua["chua_ro"]] == [
+        "qua_trang.pdf",
+        "hong.pdf",
+        "mat_khau.pdf",
+        "khong_co.pdf",
+    ]
+    # Mọi bản ghi chua_ro kèm đúng một lý do L03
+    for ban_ghi in ket_qua["chua_ro"]:
+        assert ban_ghi.trang_thai == "chua_ro"
+        assert [ly["ma"] for ly in ban_ghi.ly_do] == ["L03"]
+    # Quá trang và PDF hỏng/mật khẩu có thông báo chuyên biệt tiếng Việt
+    assert ket_qua["chua_ro"][0].ly_do[0]["thong_bao"] == (
+        pipeline.THONG_BAO_PDF_QUA_TRANG
+    )
+    assert ket_qua["chua_ro"][1].ly_do[0]["thong_bao"] == pipeline.THONG_BAO_PDF_LOI
+    assert ket_qua["chua_ro"][2].ly_do[0]["thong_bao"] == pipeline.THONG_BAO_PDF_LOI
+    # PDF không tồn tại dùng thông báo đầu vào chuẩn như ảnh thiếu file
+    assert ket_qua["chua_ro"][3].ly_do[0]["thong_bao"] == pipeline.THONG_BAO_L03
+    # Callback vẫn được gọi đủ 4 lần cho 4 file lỗi
+    assert [x[0] for x in cac_lan_goi] == [1, 2, 3, 4]
+    assert all(x[1] == 4 for x in cac_lan_goi)
+
+
+# G13.01: lỗi bất ngờ khi render PDF giữa chừng không để file rác, không sập lô
+def test_g13_01_process_nhieu_pdf_render_loi_giua_chung_khong_de_file_rac(
+    tmp_path, monkeypatch
+):
+    """pdf_thanh_anh ném lỗi giữa chừng -> chua_ro + L03, không tạo file tạm."""
+    # PDF hợp lệ để vượt bước đếm trang
+    file_pdf = tao_pdf_nhieu_trang(tmp_path / "loi_giua.pdf", 2)
+    # Danh sách file trong thư mục trước khi chạy
+    truoc = sorted(p.name for p in tmp_path.iterdir())
+
+    # Hàm render giả lập lỗi bất ngờ giữa chừng
+    def _render_loi(duong_dan):
+        raise RuntimeError("loi render gia lap")
+
+    monkeypatch.setattr(pipeline, "pdf_thanh_anh", _render_loi)
+    # Chạy pipeline không được văng ngoại lệ
+    ket_qua = pipeline.process_nhieu([file_pdf])
+    # Một bản ghi lỗi duy nhất với thông báo PDF chung
+    assert len(ket_qua["chua_ro"]) == 1
+    ban_ghi = ket_qua["chua_ro"][0]
+    assert ban_ghi.ten_file == "loi_giua.pdf"
+    assert [ly["ma"] for ly in ban_ghi.ly_do] == ["L03"]
+    assert ban_ghi.ly_do[0]["thong_bao"] == pipeline.THONG_BAO_PDF_LOI
+    # Không phát sinh thêm file nào trong thư mục
+    assert sorted(p.name for p in tmp_path.iterdir()) == truoc
