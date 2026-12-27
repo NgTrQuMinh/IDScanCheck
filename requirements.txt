@@ -19,6 +19,7 @@ pyzbar==0.1.9                       # Đọc mã QR; bản Windows đã kèm lib
 # --- OCR (đọc chữ trên ảnh CCCD) ---
 paddlepaddle==3.3.1                 # Bộ máy AI của Paddle (bản CPU cho Windows)
 paddleocr==3.8.0                    # Đọc chữ tiếng Việt bằng PaddleOCR
+pypdfium2==5.15.2                   # G13.01: chuyển trang PDF thành ảnh để đưa vào pipeline
 
 # --- Xử lý bảng dữ liệu và xuất file ---
 pandas==2.3.3                       # Bảng dữ liệu

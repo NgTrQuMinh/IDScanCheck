@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Chạy thử xử lý ảnh CCCD bằng dòng lệnh (G2.05, cập nhật ở G7.11).
+"""Chạy thử xử lý ảnh CCCD/PDF bằng dòng lệnh (G2.05, cập nhật ở G7.11, G13.01).
 
 Cách dùng:
     .\\venv\\Scripts\\python.exe -X utf8 main.py data\\samples\\co_qr\\co_qr_01.jpg
     .\\venv\\Scripts\\python.exe -X utf8 main.py anh1.jpg anh2.jpg anh3.png
+    .\\venv\\Scripts\\python.exe -X utf8 main.py ho_so.pdf
 
 Tùy chọn:
     --hien-day-du   Hiện đầy đủ số CCCD khi in kết quả (mặc định chỉ hiện 4 số cuối).
 
-Có thể truyền nhiều đường dẫn ảnh cùng lúc để xử lý theo lô:
-- Hiển thị tiến độ [i/n] sau mỗi ảnh.
+Có thể truyền nhiều đường dẫn ảnh/PDF cùng lúc để xử lý theo lô:
+- PDF được chuyển từng trang thành ảnh trong bộ nhớ (tối đa 10 trang, 200 dpi),
+  mỗi trang là một bản ghi tên dạng "tên.pdf - trang k".
+- Hiển thị tiến độ [i/n] sau mỗi ảnh/trang (PDF tính theo số trang).
 - Phát hiện trùng số CCCD trên cả lô (mã L10).
 - In kết quả theo 3 nhóm: Chắc chắn, Cần xem lại, Chưa rõ.
 - Mặc định che số CCCD trên màn hình; log chỉ ghi số thứ tự, không ghi tên file gốc.
@@ -131,7 +134,7 @@ def main():
     if not ds_tham_so:
         print(
             "Cách dùng: python main.py [--hien-day-du] "
-            "<đường dẫn ảnh> [<đường dẫn ảnh> ...]"
+            "<đường dẫn ảnh hoặc PDF> [<đường dẫn ảnh hoặc PDF> ...]"
         )
         print("Ví dụ:     python main.py data\\samples\\co_qr\\co_qr_01.jpg")
         sys.exit(1)
@@ -145,9 +148,9 @@ def main():
     for so_thu_tu, duong_dan in enumerate(ds_tham_so, start=1):
         # Báo lỗi và bỏ qua nếu không tìm thấy file
         if not Path(duong_dan).is_file():
-            print(f"Không tìm thấy file ảnh: {duong_dan}")
+            print(f"Không tìm thấy file ảnh hoặc PDF: {duong_dan}")
             # Ghi log bằng số thứ tự, không ghi tên file để tránh lộ dữ liệu cá nhân
-            logger.warning("Không tìm thấy file ảnh thứ %d", so_thu_tu)
+            logger.warning("Không tìm thấy file ảnh hoặc PDF thứ %d", so_thu_tu)
             continue
         # Ghi log bắt đầu xử lý bằng số thứ tự ảnh, không ghi đường dẫn gốc
         logger.info("Bắt đầu xử lý ảnh thứ %d", so_thu_tu)

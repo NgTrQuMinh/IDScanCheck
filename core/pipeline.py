@@ -21,7 +21,13 @@ import unicodedata
 from pathlib import Path
 from typing import Optional
 
-from config import CAU_HINH, DINH_DANG_ANH_CHO_PHEP, DUNG_LUONG_TOI_DA_BYTE
+from config import (
+    CAU_HINH,
+    DINH_DANG_ANH_CHO_PHEP,
+    DINH_DANG_PDF_CHO_PHEP,
+    DUNG_LUONG_TOI_DA_BYTE,
+    SO_TRANG_PDF_TOI_DA,
+)
 from core.ai_client import chuan_hoa_bang_ai, dat_lai_bo_dem_ai
 from core.classifier import phat_hien_trung, phan_loai, thu_thap_ly_do
 from core.image_io import doc_anh
@@ -29,6 +35,7 @@ from core.logger import cau_hinh_logger
 from core.models import BanGhi, tao_ly_do
 from core.normalize import chuan_hoa_gioi_tinh, chuan_hoa_ho_ten
 from core.ocr import lay_canh_bao_ocr, ocr_anh, sap_xep_dong, tach_truong_tu_ocr
+from core.pdf_io import dem_trang_pdf, pdf_thanh_anh
 from core.preprocess import danh_gia_anh, preprocess
 from core.qr_reader import chuyen_ngay, doc_qr, tach_chuoi_qr
 from core.validators import doi_chieu_qr_ocr
@@ -52,6 +59,15 @@ CAC_NHOM = ("chac_chan", "can_xem_lai", "chua_ro")
 THONG_BAO_L02 = "Không đọc được giấy tờ trong ảnh"
 THONG_BAO_L03 = "File hỏng, sai định dạng hoặc quá 5 MB"
 THONG_BAO_L13 = "Lỗi xử lý ảnh, hãy thử lại hoặc nhập tay"
+
+# G13.01: thông báo rõ cho 2 nhóm lỗi PDF (vẫn dùng mã L03 -> chua_ro)
+THONG_BAO_PDF_LOI = (
+    "Không đọc được file PDF (hỏng, có mật khẩu hoặc không phải PDF)"
+)
+THONG_BAO_PDF_QUA_TRANG = (
+    f"File PDF có nhiều hơn {SO_TRANG_PDF_TOI_DA} trang, "
+    f"chỉ xử lý tối đa {SO_TRANG_PDF_TOI_DA} trang"
+)
 
 # Mẫu ngày 8 chữ số ddmmyyyy (chỉ đổi định dạng, lịch hợp lệ do L07 kiểm)
 MAU_NGAY_8_SO = re.compile(r"^([0-9]{2})([0-9]{2})([0-9]{4})$")
@@ -101,7 +117,9 @@ def _gop_canh_bao(*cac_nguon) -> list:
 
 
 # Tạo BanGhi lỗi tối thiểu cho các trường hợp L02/L03/L13
-def _tao_ban_ghi_loi(ten_file: str, ma_loi: str) -> BanGhi:
+def _tao_ban_ghi_loi(
+    ten_file: str, ma_loi: str, thong_bao: Optional[str] = None
+) -> BanGhi:
     """Trả BanGhi chua_ro chỉ gồm tên file và đúng một lý do ma_loi (truong=None)."""
     # Bảng thông báo ứng với 3 mã lỗi pipeline tự tạo
     bang_thong_bao = {
@@ -109,8 +127,10 @@ def _tao_ban_ghi_loi(ten_file: str, ma_loi: str) -> BanGhi:
         "L03": THONG_BAO_L03,
         "L13": THONG_BAO_L13,
     }
-    # Lấy câu thông báo chuẩn; mã lạ mặc định dùng L13
-    thong_bao = bang_thong_bao.get(ma_loi, THONG_BAO_L13)
+    # Dùng thông báo chuyên biệt nếu nơi gọi truyền vào (ví dụ lỗi PDF G13.01)
+    if thong_bao is None:
+        # Lấy câu thông báo chuẩn; mã lạ mặc định dùng L13
+        thong_bao = bang_thong_bao.get(ma_loi, THONG_BAO_L13)
     # Tạo bản ghi với trạng thái chua_ro và lý do tương ứng
     return BanGhi(
         ten_file=ten_file,
@@ -509,73 +529,16 @@ def _xu_ly_ocr(
     # Trả bản ghi OCR cùng cảnh báo và văn bản cho bước chọn AI/OCR
     return ban_ghi_ocr, canh_bao_anh, canh_bao_ocr, van_ban_ocr, None
 
-# Hàm lõi xử lý một ảnh (không tự đặt lại bộ đếm AI để dùng chung cho cả lô)
-def _process_file_core(
-    duong_dan,
+# Xử lý một ảnh đã giải mã sẵn trong bộ nhớ (dùng chung cho ảnh và trang PDF)
+def _xu_ly_anh_da_doc(
+    anh,
+    ten_file: str,
     cau_hinh: Optional[dict] = None,
     dung_ai: bool = False,
 ) -> BanGhi:
-    """Xử lý một ảnh theo quy trình mục 6; mọi lỗi bất ngờ trả BanGhi L13."""
-    # Tên file mặc định rỗng; sẽ lấy từ đường dẫn nếu hợp lệ
-    ten_file = ""
-    # Đổi đường dẫn sang Path để kiểm tra; đường dẫn sai kiểu sẽ sinh ngoại lệ
+    """Xử lý ảnh BGR đã đọc theo quy trình mục 6; mọi lỗi bất ngờ trả L13."""
+    # Bọc toàn bộ phần xử lý để mọi lỗi bất ngờ đều trả L13
     try:
-        # Tạo Path từ đường dẫn truyền vào
-        duong_dan_path = Path(duong_dan)
-        # Lấy tên file để hiển thị và gắn vào BanGhi
-        ten_file = duong_dan_path.name
-    # Đường dẫn không hợp lệ (None, kiểu lạ, ...) -> coi là lỗi xử lý bất ngờ
-    except Exception as loi:
-        # Dùng chuỗi an toàn làm tên file
-        ten_file = "" if duong_dan is None else str(duong_dan)
-        # Ghi log ngắn gọn
-        _ghi_log_loi(ten_file, loi)
-        # Trả bản ghi chua_ro kèm L13
-        return _tao_ban_ghi_loi(ten_file, "L13")
-    # Bọc toàn bộ phần xử lý còn lại để mọi lỗi bất ngờ đều trả L13
-    try:
-        # --- Bước 0: kiểm tra file đầu vào trước khi đọc ảnh ---
-        # File phải tồn tại thật và là file thường (không phải thư mục)
-        if not duong_dan_path.is_file():
-            # Ghi log không tìm thấy file, không kèm tên file (G11.01)
-            cau_hinh_logger().warning("Không tìm thấy file ảnh")
-            # Trả L03 theo quy tắc đầu vào
-            return _tao_ban_ghi_loi(ten_file, "L03")
-        # Kiểm tra phần mở rộng có nằm trong danh sách cho phép hay không
-        duoi = duong_dan_path.suffix.lower()
-        # Chuẩn hóa danh sách định dạng cho phép về chữ thường
-        dinh_dang_cho_phep = tuple(str(dinh_dang).lower() for dinh_dang in DINH_DANG_ANH_CHO_PHEP)
-        # Sai định dạng -> L03
-        if duoi not in dinh_dang_cho_phep:
-            # Ghi log sai định dạng, chỉ nêu đuôi file (G11.01)
-            cau_hinh_logger().warning("Sai định dạng ảnh (%s)", duoi)
-            # Trả L03
-            return _tao_ban_ghi_loi(ten_file, "L03")
-        # Lấy kích thước file (byte) để kiểm tra giới hạn 5 MB
-        try:
-            # Đọc thông tin kích thước từ hệ thống tệp
-            kich_thuoc = duong_dan_path.stat().st_size
-        # Không lấy được kích thước (quyền, file bị khóa, ...) -> coi như file lỗi
-        except OSError as loi:
-            # Ghi log loại lỗi, không kèm tên file (G11.01)
-            cau_hinh_logger().warning(
-                "Không đọc được thông tin file ảnh: %s", type(loi).__name__
-            )
-            # Trả L03
-            return _tao_ban_ghi_loi(ten_file, "L03")
-        # File lớn hơn 5 MB -> L03
-        if kich_thuoc > DUNG_LUONG_TOI_DA_BYTE:
-            # Ghi log vượt dung lượng, không kèm tên file (G11.01)
-            cau_hinh_logger().warning("Ảnh vượt quá dung lượng cho phép")
-            # Trả L03
-            return _tao_ban_ghi_loi(ten_file, "L03")
-        # Giải mã ảnh thành mảng BGR; lỗi/hỏng/rỗng trả None
-        anh = doc_anh(duong_dan_path)
-        # Không giải mã được ảnh -> L03
-        if anh is None:
-            # Trả L03
-            return _tao_ban_ghi_loi(ten_file, "L03")
-        # --- Bước 1: đánh giá chất lượng ảnh gốc ---
         try:
             # Lấy danh sách cảnh báo chất lượng ảnh (mo, qua_toi, ...)
             canh_bao_anh = _gop_canh_bao(danh_gia_anh(anh))
@@ -691,6 +654,112 @@ def _process_file_core(
         return _tao_ban_ghi_loi(ten_file, "L13")
 
 
+# Lấy tên file an toàn từ đường dẫn cho phần lập kế hoạch (không ném lỗi)
+def _lay_ten_file_an_toan(duong_dan) -> str:
+    """Trả tên file từ đường dẫn; đường dẫn lỗi trả chuỗi an toàn."""
+    # Đường dẫn hợp lệ thì lấy đúng tên file
+    try:
+        # Path.name lấy phần tên sau cùng
+        return Path(duong_dan).name
+    # Đường dẫn lỗi kiểu (None, đối tượng lạ, ...)
+    except Exception:
+        # None trả rỗng, kiểu khác đổi sang chuỗi
+        return "" if duong_dan is None else str(duong_dan)
+
+
+# Kiểm tra đường dẫn có đuôi PDF thuộc danh sách cho phép hay không
+def _la_duong_dan_pdf(duong_dan) -> bool:
+    """Trả True nếu đường dẫn có phần mở rộng PDF được phép (G13.01)."""
+    # Bọc lỗi để đường dẫn lạ không làm sập bước lập kế hoạch
+    try:
+        # So đuôi chữ thường với danh sách PDF trong config.py
+        duoi = Path(duong_dan).suffix.lower()
+        # Chuẩn hóa danh sách cho phép về chữ thường
+        dinh_dang_pdf = tuple(str(dinh_dang).lower() for dinh_dang in DINH_DANG_PDF_CHO_PHEP)
+        # Trả kết quả so khớp
+        return duoi in dinh_dang_pdf
+    # Đường dẫn không hợp lệ coi như không phải PDF
+    except Exception:
+        # Không phải PDF
+        return False
+
+
+# Hàm lõi xử lý một ảnh từ đường dẫn (không tự đặt lại bộ đếm AI)
+def _process_file_core(
+    duong_dan,
+    cau_hinh: Optional[dict] = None,
+    dung_ai: bool = False,
+) -> BanGhi:
+    """Kiểm tra file ảnh rồi gọi phần xử lý ảnh trong bộ nhớ; lỗi trả L13."""
+    # Tên file mặc định rỗng; sẽ lấy từ đường dẫn nếu hợp lệ
+    ten_file = ""
+    # Đổi đường dẫn sang Path để kiểm tra; đường dẫn sai kiểu sẽ sinh ngoại lệ
+    try:
+        # Tạo Path từ đường dẫn truyền vào
+        duong_dan_path = Path(duong_dan)
+        # Lấy tên file để hiển thị và gắn vào BanGhi
+        ten_file = duong_dan_path.name
+    # Đường dẫn không hợp lệ (None, kiểu lạ, ...) -> coi là lỗi xử lý bất ngờ
+    except Exception as loi:
+        # Dùng chuỗi an toàn làm tên file
+        ten_file = "" if duong_dan is None else str(duong_dan)
+        # Ghi log ngắn gọn
+        _ghi_log_loi(ten_file, loi)
+        # Trả bản ghi chua_ro kèm L13
+        return _tao_ban_ghi_loi(ten_file, "L13")
+    # Bọc phần kiểm tra file để mọi lỗi bất ngờ đều trả L13
+    try:
+        # --- Bước 0: kiểm tra file đầu vào trước khi đọc ảnh ---
+        # File phải tồn tại thật và là file thường (không phải thư mục)
+        if not duong_dan_path.is_file():
+            # Ghi log không tìm thấy file, không kèm tên file (G11.01)
+            cau_hinh_logger().warning("Không tìm thấy file ảnh")
+            # Trả L03 theo quy tắc đầu vào
+            return _tao_ban_ghi_loi(ten_file, "L03")
+        # Kiểm tra phần mở rộng có nằm trong danh sách cho phép hay không
+        duoi = duong_dan_path.suffix.lower()
+        # Chuẩn hóa danh sách định dạng cho phép về chữ thường
+        dinh_dang_cho_phep = tuple(str(dinh_dang).lower() for dinh_dang in DINH_DANG_ANH_CHO_PHEP)
+        # Sai định dạng -> L03
+        if duoi not in dinh_dang_cho_phep:
+            # Ghi log sai định dạng, chỉ nêu đuôi file (G11.01)
+            cau_hinh_logger().warning("Sai định dạng ảnh (%s)", duoi)
+            # Trả L03
+            return _tao_ban_ghi_loi(ten_file, "L03")
+        # Lấy kích thước file (byte) để kiểm tra giới hạn 5 MB
+        try:
+            # Đọc thông tin kích thước từ hệ thống tệp
+            kich_thuoc = duong_dan_path.stat().st_size
+        # Không lấy được kích thước (quyền, file bị khóa, ...) -> coi như file lỗi
+        except OSError as loi:
+            # Ghi log loại lỗi, không kèm tên file (G11.01)
+            cau_hinh_logger().warning(
+                "Không đọc được thông tin file ảnh: %s", type(loi).__name__
+            )
+            # Trả L03
+            return _tao_ban_ghi_loi(ten_file, "L03")
+        # File lớn hơn 5 MB -> L03
+        if kich_thuoc > DUNG_LUONG_TOI_DA_BYTE:
+            # Ghi log vượt dung lượng, không kèm tên file (G11.01)
+            cau_hinh_logger().warning("Ảnh vượt quá dung lượng cho phép")
+            # Trả L03
+            return _tao_ban_ghi_loi(ten_file, "L03")
+        # Giải mã ảnh thành mảng BGR; lỗi/hỏng/rỗng trả None
+        anh = doc_anh(duong_dan_path)
+        # Không giải mã được ảnh -> L03
+        if anh is None:
+            # Trả L03
+            return _tao_ban_ghi_loi(ten_file, "L03")
+        # Xử lý ảnh đã giải mã theo quy trình mục 6
+        return _xu_ly_anh_da_doc(anh, ten_file, cau_hinh=cau_hinh, dung_ai=dung_ai)
+    # Mọi ngoại lệ bất ngờ trong bước kiểm tra/đọc ảnh -> L13, không sập
+    except Exception as loi:
+        # Ghi log ngắn gọn
+        _ghi_log_loi(ten_file, loi)
+        # Trả bản ghi lỗi L13
+        return _tao_ban_ghi_loi(ten_file, "L13")
+
+
 # G7.10: xử lý một ảnh CCCD, trả BanGhi đã chuẩn hóa và phân loại
 def process_file(
     duong_dan,
@@ -724,19 +793,122 @@ def _ket_qua_rong() -> dict:
     return {nhom: [] for nhom in CAC_NHOM}
 
 
-# G7.11: xử lý nhiều ảnh, gọi callback tiến độ, gắn L10 cả lô rồi gom 3 nhóm
+# Lập một mục kế hoạch xử lý cho đường dẫn ảnh hoặc PDF (không ném lỗi)
+def _tao_muc_ke_hoach(duong_dan) -> dict:
+    """Trả mục kế hoạch: ảnh thường, PDF hợp lệ hoặc bản ghi lỗi PDF (G13.01)."""
+    # Tên file an toàn dùng khi tạo bản ghi/callback
+    ten_file = _lay_ten_file_an_toan(duong_dan)
+    # Không phải PDF thì giữ luồng xử lý ảnh như cũ
+    if not _la_duong_dan_pdf(duong_dan):
+        # Mỗi ảnh tính 1 đơn vị tiến độ
+        return {
+            "loai": "anh",
+            "duong_dan": duong_dan,
+            "ten_file": ten_file,
+            "so_don_vi": 1,
+        }
+    # Đường dẫn PDF: kiểm tra tồn tại, dung lượng, số trang trước khi render
+    try:
+        # Chuyển sang Path để kiểm tra file
+        duong_dan_path = Path(duong_dan)
+        # PDF không tồn tại -> bản ghi chua_ro L03 như ảnh thiếu file
+        if not duong_dan_path.is_file():
+            # Ghi log không kèm tên file (G11.01)
+            cau_hinh_logger().warning("Không tìm thấy file PDF")
+            # Trả mục lỗi L03
+            return {
+                "loai": "loi",
+                "ban_ghi": _tao_ban_ghi_loi(ten_file, "L03"),
+                "ten_file": ten_file,
+                "so_don_vi": 1,
+            }
+        # Lấy kích thước file để áp dụng cùng giới hạn 5 MB
+        try:
+            # Đọc kích thước từ hệ thống tệp
+            kich_thuoc = duong_dan_path.stat().st_size
+        # Không lấy được kích thước -> coi như file lỗi
+        except OSError as loi:
+            # Chỉ ghi loại lỗi
+            cau_hinh_logger().warning(
+                "Không đọc được thông tin file PDF: %s", type(loi).__name__
+            )
+            # Trả mục lỗi L03
+            return {
+                "loai": "loi",
+                "ban_ghi": _tao_ban_ghi_loi(ten_file, "L03"),
+                "ten_file": ten_file,
+                "so_don_vi": 1,
+            }
+        # PDF lớn hơn giới hạn -> L03
+        if kich_thuoc > DUNG_LUONG_TOI_DA_BYTE:
+            # Ghi log không kèm tên file
+            cau_hinh_logger().warning("File PDF vượt quá dung lượng cho phép")
+            # Trả mục lỗi L03
+            return {
+                "loai": "loi",
+                "ban_ghi": _tao_ban_ghi_loi(ten_file, "L03"),
+                "ten_file": ten_file,
+                "so_don_vi": 1,
+            }
+        # Đếm số trang bằng hàm nhẹ (chưa render ảnh)
+        so_trang, ma_loi_pdf = dem_trang_pdf(duong_dan_path)
+        # Quá số trang -> thông báo rõ và vẫn dùng mã L03
+        if ma_loi_pdf == "qua_so_trang":
+            # Trả mục lỗi kèm thông báo quá trang
+            return {
+                "loai": "loi",
+                "ban_ghi": _tao_ban_ghi_loi(
+                    ten_file, "L03", THONG_BAO_PDF_QUA_TRANG
+                ),
+                "ten_file": ten_file,
+                "so_don_vi": 1,
+            }
+        # PDF hỏng/rỗng/có mật khẩu -> thông báo rõ và vẫn dùng mã L03
+        if ma_loi_pdf is not None or so_trang <= 0:
+            # Trả mục lỗi kèm thông báo không đọc được PDF
+            return {
+                "loai": "loi",
+                "ban_ghi": _tao_ban_ghi_loi(ten_file, "L03", THONG_BAO_PDF_LOI),
+                "ten_file": ten_file,
+                "so_don_vi": 1,
+            }
+        # PDF hợp lệ: tiến độ tính theo số trang
+        return {
+            "loai": "pdf",
+            "duong_dan": duong_dan_path,
+            "ten_file": ten_file,
+            "so_trang": so_trang,
+            "so_don_vi": so_trang,
+        }
+    # Mọi lỗi bất ngờ khi lập kế hoạch PDF -> bản ghi lỗi, không sập lô
+    except Exception as loi:
+        # Ghi log ngắn gọn
+        _ghi_log_loi(ten_file, loi)
+        # Trả mục lỗi L03
+        return {
+            "loai": "loi",
+            "ban_ghi": _tao_ban_ghi_loi(ten_file, "L03", THONG_BAO_PDF_LOI),
+            "ten_file": ten_file,
+            "so_don_vi": 1,
+        }
+
+
+# G7.11 + G13.01: xử lý nhiều ảnh/PDF, callback theo trang, gắn L10 rồi gom 3 nhóm
 def process_nhieu(
     danh_sach_duong_dan,
     callback_tien_do=None,
     cau_hinh: Optional[dict] = None,
     dung_ai: bool = False,
 ) -> dict:
-    """Xử lý tuần tự nhiều ảnh và trả dict 3 danh sách BanGhi theo nhóm.
+    """Xử lý tuần tự nhiều ảnh/PDF và trả dict 3 danh sách BanGhi theo nhóm.
 
-    - callback_tien_do(da_xong, tong_so, ban_ghi) được gọi sau mỗi ảnh; lỗi
-      callback bị bỏ qua để không làm hỏng cả lô.
-    - dung_ai=True: đặt lại bộ đếm AI một lần cho cả lô, mỗi ảnh dùng AI khi
-      nguồn không phải QR; AI lỗi thì quay về OCR.
+    - Ảnh: mỗi file là một bản ghi. PDF: mỗi trang thành một bản ghi trong bộ
+      nhớ với ten_file dạng "tên.pdf - trang k"; PDF lỗi/quá trang trả một bản
+      ghi chua_ro + L03, không làm sập cả lô.
+    - callback_tien_do(da_xong, tong_so, ban_ghi) được gọi sau mỗi ảnh/trang;
+      lỗi callback bị bỏ qua để không làm hỏng cả lô.
+    - dung_ai=True: đặt lại bộ đếm AI một lần cho cả lô, mỗi ảnh/trang dùng AI
+      khi nguồn không phải QR; AI lỗi thì quay về OCR.
     - Sau khi xử lý hết lô: phát hiện trùng số CCCD (L10) trên toàn lô rồi
       phân loại lại từng bản ghi trước khi gom vào 3 nhóm.
     """
@@ -748,7 +920,7 @@ def process_nhieu(
         return _ket_qua_rong()
     # Sao chép danh sách đầu vào sang list để duyệt ổn định
     danh_sach = list(danh_sach_duong_dan)
-    # Tổng số ảnh cần xử lý
+    # Tổng số ảnh cần xử lý (theo file đầu vào)
     tong_so = len(danh_sach)
     # Danh sách rỗng thì không cần làm gì
     if tong_so == 0:
@@ -764,42 +936,130 @@ def process_nhieu(
         except Exception as loi:
             # Ghi log ngắn gọn
             _ghi_log_loi("", loi)
-    # Danh sách tất cả bản ghi theo thứ tự ảnh đầu vào
+    # Lập kế hoạch cho từng file: ảnh, PDF hợp lệ hoặc bản ghi lỗi PDF
+    ke_hoach = []
+    # Bọc từng file để lỗi bất ngờ không dừng cả lô
+    for duong_dan in danh_sach:
+        # Lập mục kế hoạch an toàn
+        muc = _tao_muc_ke_hoach(duong_dan)
+        # Thêm vào kế hoạch theo đúng thứ tự đầu vào
+        ke_hoach.append(muc)
+    # Tổng đơn vị tiến độ: ảnh/lỗi tính 1, PDF tính theo số trang
+    tong_don_vi = sum(max(1, int(muc.get("so_don_vi", 1))) for muc in ke_hoach)
+    # Số đơn vị đã xử lý xong
+    da_xong = 0
+    # Danh sách tất cả bản ghi theo thứ tự ảnh/trang đầu vào
     tat_ca: list[BanGhi] = []
-    # Duyệt từng đường dẫn theo thứ tự
-    for vi_tri, duong_dan in enumerate(danh_sach, start=1):
-        # Bọc riêng từng ảnh để lỗi bất ngờ không dừng cả lô
-        try:
-            # Xử lý một ảnh bằng hàm lõi (không đặt lại bộ đếm AI)
-            ban_ghi = _process_file_core(duong_dan, cau_hinh=cau_hinh, dung_ai=dung_ai)
-        # Lỗi bất ngờ ngoài dự phòng -> tạo bản ghi chua_ro + L13
-        except Exception as loi:
-            # Lấy tên file an toàn
-            try:
-                # Lấy tên file từ đường dẫn
-                ten_file = Path(duong_dan).name
-            # Đường dẫn lỗi thì dùng chuỗi rỗng
-            except Exception:
-                # Tên file rỗng
-                ten_file = ""
-            # Ghi log ngắn gọn
-            _ghi_log_loi(ten_file, loi)
-            # Tạo bản ghi chua_ro kèm L13
-            ban_ghi = _tao_ban_ghi_loi(ten_file, "L13")
-        # Lưu bản ghi theo thứ tự
-        tat_ca.append(ban_ghi)
-        # Gọi callback tiến độ nếu có
+
+    # Báo tiến độ sau mỗi bản ghi (có thể nhảy nhiều đơn vị khi PDF lỗi)
+    def _bao_tien_do(ban_ghi, so_buoc=1):
+        """Tăng bộ đếm tiến độ rồi gọi callback an toàn nếu có."""
+        # nonlocal để cập nhật biến đếm của process_nhieu
+        nonlocal da_xong
+        # Cộng số đơn vị đã xong
+        da_xong += max(1, int(so_buoc))
+        # Chỉ gọi callback khi người gọi truyền vào
         if callback_tien_do is not None:
             # Bọc try/except: callback lỗi thì bỏ qua, không làm hỏng lô
             try:
                 # Truyền (số đã xong, tổng số, bản ghi vừa xử lý)
-                callback_tien_do(vi_tri, tong_so, ban_ghi)
+                callback_tien_do(da_xong, tong_don_vi, ban_ghi)
             # Bỏ qua mọi lỗi của callback
             except Exception as loi:
                 # Ghi log ngắn gọn (chỉ loại lỗi)
                 cau_hinh_logger().warning(
                     "Lỗi callback tiến độ: %s", type(loi).__name__
                 )
+
+    # Duyệt từng mục kế hoạch theo đúng thứ tự đầu vào
+    for muc in ke_hoach:
+        # Loại mục: ảnh thường, PDF hợp lệ hay bản ghi lỗi có sẵn
+        loai_muc = muc.get("loai")
+        # Mục lỗi PDF đã có bản ghi chua_ro + L03
+        if loai_muc == "loi":
+            # Lấy bản ghi lỗi đã tạo ở bước lập kế hoạch
+            ban_ghi = muc.get("ban_ghi")
+            # Phòng thủ nếu thiếu bản ghi
+            if not isinstance(ban_ghi, BanGhi):
+                # Tạo bản ghi L13 an toàn
+                ban_ghi = _tao_ban_ghi_loi(muc.get("ten_file", ""), "L13")
+            # Lưu bản ghi theo thứ tự
+            tat_ca.append(ban_ghi)
+            # Báo tiến độ cho mục lỗi (1 đơn vị)
+            _bao_tien_do(ban_ghi, muc.get("so_don_vi", 1))
+            # Sang mục kế tiếp
+            continue
+        # Mục PDF hợp lệ: render toàn bộ trang trong bộ nhớ rồi xử lý từng trang
+        if loai_muc == "pdf":
+            # Gọi hàm render PDF an toàn
+            try:
+                # Chuyển PDF thành danh sách ảnh BGR theo trang
+                ds_trang, ma_loi_pdf = pdf_thanh_anh(muc.get("duong_dan"))
+            # Bắt lỗi bất ngờ ngoài dự phòng của hàm render
+            except Exception as loi:
+                # Ghi log ngắn gọn
+                _ghi_log_loi(muc.get("ten_file", ""), loi)
+                # Coi như không đọc được PDF
+                ds_trang, ma_loi_pdf = [], "khong_doc_duoc"
+            # PDF lỗi giữa chừng -> một bản ghi chua_ro + L03, không sập lô
+            if ma_loi_pdf is not None or not ds_trang:
+                # Chọn thông báo rõ theo loại lỗi
+                thong_bao = (
+                    THONG_BAO_PDF_QUA_TRANG
+                    if ma_loi_pdf == "qua_so_trang"
+                    else THONG_BAO_PDF_LOI
+                )
+                # Tạo bản ghi lỗi L03
+                ban_ghi = _tao_ban_ghi_loi(muc.get("ten_file", ""), "L03", thong_bao)
+                # Lưu vào danh sách chung
+                tat_ca.append(ban_ghi)
+                # Nhảy đủ số đơn vị đã tính cho PDF này và báo tiến độ một lần
+                _bao_tien_do(ban_ghi, muc.get("so_don_vi", 1))
+                # Sang mục kế tiếp
+                continue
+            # Xử lý lần lượt từng trang đã render
+            for so_thu_tu, anh_trang in enumerate(ds_trang, start=1):
+                # Tên bản ghi theo đúng dạng "tên.pdf - trang k"
+                ten_trang = f"{muc.get('ten_file', '')} - trang {so_thu_tu}"
+                # Bọc riêng từng trang để lỗi bất ngờ không làm sập cả PDF
+                try:
+                    # Xử lý ảnh trang trong bộ nhớ bằng chung quy trình ảnh
+                    ban_ghi = _xu_ly_anh_da_doc(
+                        anh_trang,
+                        ten_trang,
+                        cau_hinh=cau_hinh,
+                        dung_ai=dung_ai,
+                    )
+                # Lỗi bất ngờ ngoài dự phòng -> bản ghi chua_ro + L13
+                except Exception as loi:
+                    # Ghi log ngắn gọn
+                    _ghi_log_loi(ten_trang, loi)
+                    # Tạo bản ghi lỗi L13
+                    ban_ghi = _tao_ban_ghi_loi(ten_trang, "L13")
+                # Lưu bản ghi của trang theo thứ tự
+                tat_ca.append(ban_ghi)
+                # Báo tiến độ sau mỗi trang
+                _bao_tien_do(ban_ghi)
+            # Sang mục kế tiếp
+            continue
+        # Mục ảnh thường: giữ nguyên luồng _process_file_core như trước G13.01
+        try:
+            # Xử lý một ảnh bằng hàm lõi (không đặt lại bộ đếm AI)
+            ban_ghi = _process_file_core(
+                muc.get("duong_dan"), cau_hinh=cau_hinh, dung_ai=dung_ai
+            )
+        # Lỗi bất ngờ ngoài dự phòng -> tạo bản ghi chua_ro + L13
+        except Exception as loi:
+            # Lấy tên file an toàn từ kế hoạch
+            ten_file = muc.get("ten_file", "")
+            # Ghi log ngắn gọn
+            _ghi_log_loi(ten_file, loi)
+            # Tạo bản ghi chua_ro kèm L13
+            ban_ghi = _tao_ban_ghi_loi(ten_file, "L13")
+        # Lưu bản ghi theo thứ tự
+        tat_ca.append(ban_ghi)
+        # Báo tiến độ sau mỗi ảnh
+        _bao_tien_do(ban_ghi)
     # --- Sau khi xử lý hết lô: gắn L10 cho các bản ghi trùng số CCCD ---
     try:
         # Phát hiện trùng trên toàn bộ danh sách (hàm tự chống nhân đôi L10)

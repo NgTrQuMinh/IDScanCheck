@@ -44,6 +44,19 @@ DUNG_LUONG_TOI_DA_BYTE = DUNG_LUONG_TOI_DA_MB * 1024 * 1024
 # Các định dạng ảnh được phép tải lên ở bản đầu
 DINH_DANG_ANH_CHO_PHEP = (".jpg", ".jpeg", ".png")
 
+# G13.01: file PDF được phép tải lên cùng ảnh (chỉ ở ô tải nhiều file)
+DINH_DANG_PDF_CHO_PHEP = (".pdf",)
+
+# G13.01: số trang tối đa xử lý cho mỗi file PDF
+SO_TRANG_PDF_TOI_DA = 10
+
+# G13.01: độ phân giải (dpi) khi chuyển mỗi trang PDF thành ảnh
+DPI_PDF = 200
+
+# G13.01: cạnh dài tối đa của ảnh sau khi render PDF (điểm ảnh);
+# trang khai báo lớn hơn sẽ được giảm độ phân giải cho vừa giới hạn
+CANH_DAI_TOI_DA_PDF = 5000
+
 # Cấu hình nghiệp vụ đầy đủ (đúng theo docs/CLASSIFICATION_RULES.md mục 3)
 CAU_HINH = {
     # Thiếu trường nào trong đây là chua_ro (L01)
@@ -120,6 +133,10 @@ if __name__ == "__main__":
     print(f"TRUONG_BAT_BUOC         = {TRUONG_BAT_BUOC}")
     print(f"DUNG_LUONG_TOI_DA_MB    = {DUNG_LUONG_TOI_DA_MB} MB")
     print(f"DINH_DANG_ANH_CHO_PHEP  = {DINH_DANG_ANH_CHO_PHEP}")
+    print(f"DINH_DANG_PDF_CHO_PHEP  = {DINH_DANG_PDF_CHO_PHEP}")
+    print(f"SO_TRANG_PDF_TOI_DA     = {SO_TRANG_PDF_TOI_DA}")
+    print(f"DPI_PDF                 = {DPI_PDF}")
+    print(f"CANH_DAI_TOI_DA_PDF     = {CANH_DAI_TOI_DA_PDF}")
     print()
     print("CAU_HINH:")
     print(json.dumps(CAU_HINH, ensure_ascii=False, indent=2))
