@@ -38,8 +38,8 @@ def doc_anh(duong_dan):
 
     # Kiểm tra file có tồn tại thật trên đĩa không (không phải thư mục)
     if not duong_dan.is_file():
-        # Ghi log cảnh báo rõ ràng khi không tìm thấy file
-        logger.warning("Không tìm thấy file ảnh: %s", duong_dan)
+        # Ghi log cảnh báo ngắn gọn, không kèm đường dẫn/tên file (G11.01)
+        logger.warning("Không tìm thấy file ảnh")
         # Trả về None để nơi gọi biết là không đọc được
         return None
 
@@ -49,13 +49,14 @@ def doc_anh(duong_dan):
         mang_byte = np.fromfile(str(duong_dan), dtype=np.uint8)
     except OSError as loi:
         # Bắt lỗi hệ điều hành (ví dụ không có quyền đọc, file đang bị khóa)
-        logger.warning("Không đọc được file ảnh %s: %s", duong_dan, loi)
+        # G11.01: chỉ ghi loại lỗi, không ghi đường dẫn/tên file gốc
+        logger.warning("Không đọc được file ảnh: %s", type(loi).__name__)
         return None
 
     # File rỗng (0 byte) chắc chắn không phải ảnh hợp lệ
     if mang_byte.size == 0:
-        # Ghi log cảnh báo file rỗng
-        logger.warning("File ảnh rỗng (0 byte): %s", duong_dan)
+        # Ghi log cảnh báo file rỗng, không kèm đường dẫn (G11.01)
+        logger.warning("File ảnh rỗng (0 byte)")
         # Trả về None để nơi gọi xử lý như ảnh lỗi
         return None
 
@@ -64,13 +65,14 @@ def doc_anh(duong_dan):
         anh = cv2.imdecode(mang_byte, cv2.IMREAD_COLOR)
     except cv2.error as loi:
         # Bắt lỗi OpenCV nếu dữ liệu ảnh quá kỳ dị khiến thư viện báo lỗi
-        logger.warning("Lỗi giải mã ảnh %s: %s", duong_dan, loi)
+        # G11.01: chỉ ghi loại lỗi, không ghi đường dẫn/tên file gốc
+        logger.warning("Lỗi giải mã ảnh: %s", type(loi).__name__)
         return None
 
     # cv2.imdecode trả về None khi file không phải ảnh hoặc ảnh bị hỏng
     if anh is None:
-        # Ghi log cảnh báo rõ ràng khi file hỏng / sai nội dung ảnh
-        logger.warning("File ảnh hỏng hoặc không giải mã được: %s", duong_dan)
+        # Ghi log cảnh báo khi file hỏng, không kèm đường dẫn (G11.01)
+        logger.warning("File ảnh hỏng hoặc không giải mã được")
         # Trả về None để nơi gọi chuyển bản ghi sang nhóm Chưa rõ (L03)
         return None
 
