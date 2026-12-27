@@ -3,6 +3,7 @@
 import atexit
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -47,6 +48,9 @@ from core.validators import kiem_tra_so_cccd
 # Hàm xử lý nhiều ảnh của pipeline (mặc định không dùng AI)
 from core.pipeline import process_nhieu
 
+# Hàm che số CCCD khi hiển thị bảng tổng hợp (mặc định chỉ giữ 4 số cuối)
+from core.logger import che_so
+
 # Các khóa lưu trạng thái tải ảnh trong phiên làm việc
 KHOA_THU_MUC_TAM = "thu_muc_tam"
 KHOA_ANH_TAM = "anh_tam"
@@ -81,6 +85,8 @@ KHOA_PHAM_VI_XUAT = "pham_vi_xuat"
 KHOA_XAC_NHAN_XUAT = "xac_nhan_xuat"
 # G9.07: khóa lưu dấu vân tay dữ liệu/phạm vi để tự bỏ tick khi có thay đổi
 KHOA_DAU_VAN_TAY_XUAT = "dau_van_tay_xuat"
+# G11.02: khóa lưu tùy chọn che số CCCD trên bảng tổng hợp (mặc định bật)
+KHOA_CHE_SO_CCCD = "che_so_cccd"
 # Tiền tố đúng của thư mục tạm do ứng dụng tạo trong thư mục tạm hệ thống
 TIEN_TO_THU_MUC_TAM = "idscancheck_"
 # Giữ thư mục tạm cũ tối đa 24 giờ trước khi dọn khi ứng dụng khởi động
@@ -309,8 +315,12 @@ def _lay_thu_muc_tam():
         thu_muc = tempfile.mkdtemp(prefix=TIEN_TO_THU_MUC_TAM)
         # Lưu đường dẫn vào phiên để các lần rerun dùng lại
         st.session_state[KHOA_THU_MUC_TAM] = thu_muc
-        # Tự động xóa thư mục tạm khi tắt tiến trình Streamlit
+        # Tự động xóa thư mục tạm khi tắt tiến trình Streamlit (kể cả khi tab đóng)
         atexit.register(_xoa_thu_muc, thu_muc)
+        # G11.01: nhân lúc tạo thư mục mới thì dọn luôn thư mục tạm cũ quá 24 giờ
+        _don_thu_muc_tam_cu(thu_muc_hien_tai=thu_muc)
+    # G11.01: cập nhật mtime để tab khác không dọn nhầm thư mục đang dùng
+    _cham_thu_muc_tam(thu_muc)
     # Trả về đường dẫn thư mục tạm đang dùng
     return thu_muc
 
@@ -338,6 +348,23 @@ def _lay_cau_hinh_hien_tai():
     return cau_hinh
 
 
+# Cập nhật mtime thư mục tạm để phiên đang mở không bị tab khác dọn nhầm (G11.01)
+def _cham_thu_muc_tam(thu_muc):
+    """Cập nhật thời điểm sửa đổi thư mục tạm; bỏ qua lỗi để app không sập."""
+    # Không có đường dẫn thì không làm gì
+    if not thu_muc:
+        # Kết thúc sớm
+        return
+    # Bọc lỗi hệ điều hành vì chỉ là bước dọn dẹp phụ
+    try:
+        # Đặt mtime của thư mục tạm về thời điểm hiện tại
+        os.utime(str(thu_muc), None)
+    # Không cập nhật được thì bỏ qua an toàn
+    except OSError:
+        # Bỏ qua lỗi mtime để không ảnh hưởng giao diện
+        pass
+
+
 # Xóa ảnh tạm trên ổ đĩa và đánh dấu dọn sạch dữ liệu phiên, giữ thanh trượt (G8.15)
 def _thuc_hien_xoa_tat_ca():
     """Xóa thư mục tạm của phiên và chuẩn bị xóa dữ liệu trong session_state."""
@@ -345,6 +372,12 @@ def _thuc_hien_xoa_tat_ca():
     thu_muc_tam = st.session_state.get(KHOA_THU_MUC_TAM)
     # Xóa cả thư mục tạm lẫn mọi ảnh bên trong (kể cả ảnh đã thay thế)
     _xoa_thu_muc(thu_muc_tam)
+    # Xóa ngay tham chiếu thư mục tạm để không còn đường dẫn dữ liệu trong phiên
+    st.session_state[KHOA_THU_MUC_TAM] = None
+    # Xóa ngay danh sách ảnh tạm khỏi phiên trước khi rerun dọn toàn bộ khóa khác
+    st.session_state[KHOA_ANH_TAM] = []
+    # G11.01: nhân dịp xóa tất cả thì dọn luôn thư mục tạm cũ quá 24 giờ còn sót
+    _don_thu_muc_tam_cu()
     # Đánh dấu lần chạy kế tiếp cần dọn sạch các khóa dữ liệu trong phiên
     st.session_state[KHOA_XOA_SACH_PHIEN] = True
     # Đóng trạng thái chờ xác nhận
@@ -629,6 +662,8 @@ def _xoa_ket_qua_xu_ly():
     st.session_state[KHOA_PHAM_VI_XUAT] = NHAN_PHAM_VI_XUAT[PHAM_VI_XUAT_TAT_CA]
     st.session_state[KHOA_XAC_NHAN_XUAT] = False
     st.session_state[KHOA_DAU_VAN_TAY_XUAT] = None
+    # G11.02: mỗi lô mới mặc định che số CCCD trên bảng tổng hợp
+    st.session_state[KHOA_CHE_SO_CCCD] = True
     # Tăng phiên bản bảng để bảng sửa không giữ dữ liệu cũ
     _tang_phien_ban_bang()
 
@@ -1356,8 +1391,8 @@ def _chuan_hoa_gia_tri_bang(gia_tri):
 
 
 # Tạo bảng dữ liệu cho tab Chắc chắn với cột mã định danh và tên cột tiếng Việt
-def _tao_bang_chac_chan(ds_chac_chan, bang_ma, bang_ten_file=None):
-    """Trả DataFrame gồm Mã bản ghi, Tên file và 8 cột dữ liệu tiếng Việt."""
+def _tao_bang_chac_chan(ds_chac_chan, bang_ma, bang_ten_file=None, che_so_cccd=False):
+    """Trả DataFrame gồm Mã bản ghi, Tên file và 8 cột; che số CCCD nếu bật cờ."""
     # Lấy danh sách cột theo đúng thứ tự hiển thị
     ds_cot = [COT_MA_BAN_GHI, COT_TEN_FILE, *COT_DU_LIEU_BANG.values()]
     # Chuẩn hóa danh sách bản ghi đầu vào để duyệt an toàn
@@ -1388,7 +1423,13 @@ def _tao_bang_chac_chan(ds_chac_chan, bang_ma, bang_ten_file=None):
             # Lấy giá trị trường trên bản ghi, thiếu thì coi như None
             gia_tri = getattr(ban_ghi, truong, None)
             # Đổi giá trị sang chuỗi hiển thị an toàn
-            dong[ten_cot] = _hien_thi_gia_tri_bang(gia_tri)
+            gia_tri_hien_thi = _hien_thi_gia_tri_bang(gia_tri)
+            # G11.02: riêng cột số CCCD thì che còn 4 số cuối khi cờ đang bật
+            if truong == "so_cccd" and che_so_cccd and gia_tri_hien_thi:
+                # Che số CCCD theo đúng hàm che_so dùng chung với log
+                gia_tri_hien_thi = che_so(gia_tri_hien_thi)
+            # Ghi giá trị (có thể đã che) vào cột tiếng Việt
+            dong[ten_cot] = gia_tri_hien_thi
         # Thêm dòng vào danh sách
         ds_dong.append(dong)
     # Tạo DataFrame với đầy đủ cột kể cả khi chưa có dòng nào
@@ -1396,8 +1437,14 @@ def _tao_bang_chac_chan(ds_chac_chan, bang_ma, bang_ten_file=None):
 
 
 # Áp dụng dữ liệu bảng đã sửa vào các bản ghi rồi kiểm tra, phân loại lại
-def _ap_dung_sua_bang_chac_chan(ket_qua, bang_da_sua, bang_ma, cau_hinh=None):
-    """Ghép theo mã bản ghi, cập nhật dòng đổi, chạy lại G7 và trả (kết quả, số dòng đổi)."""
+def _ap_dung_sua_bang_chac_chan(
+    ket_qua, bang_da_sua, bang_ma, cau_hinh=None, che_so_cccd=False
+):
+    """Ghép theo mã bản ghi, cập nhật dòng đổi, chạy lại G7 và trả (kết quả, số dòng đổi).
+
+    Khi che_so_cccd=True (bảng đang che số CCCD), cột số CCCD bị bỏ qua hoàn toàn
+    để ô hiển thị ********1234 không bao giờ ghi đè lên số CCCD thật trên bản ghi.
+    """
     # Không có kết quả hoặc bảng không hợp lệ thì trả nguyên trạng
     if (
         not isinstance(ket_qua, dict)
@@ -1457,6 +1504,18 @@ def _ap_dung_sua_bang_chac_chan(ket_qua, bang_da_sua, bang_ma, cau_hinh=None):
                 continue
             # Chuẩn hóa giá trị mới người dùng nhập vào ô
             gia_tri_moi = _chuan_hoa_gia_tri_bang(dong.get(ten_cot))
+            # G11.02: khi bảng đang che thì bỏ qua hẳn cột số CCCD, không ghi đè
+            if truong == "so_cccd" and che_so_cccd:
+                # Sang trường kế tiếp, giữ nguyên số CCCD thật trên bản ghi
+                continue
+            # Phòng thủ thêm: không bao giờ lưu giá trị đã bị che dấu sao vào số CCCD
+            if (
+                truong == "so_cccd"
+                and isinstance(gia_tri_moi, str)
+                and "*" in gia_tri_moi
+            ):
+                # Bỏ qua ô giống dạng đã che để tránh làm hỏng dữ liệu thật
+                continue
             # Chuẩn hóa giá trị cũ đang có trên bản ghi để so sánh
             gia_tri_cu = _chuan_hoa_gia_tri_bang(getattr(ban_ghi, truong, None))
             # Nếu giá trị không đổi thì không ghi đè
@@ -2750,9 +2809,25 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
             # Thông báo nhóm chưa có bản ghi nào
             st.info("Chưa có bản ghi nào trong nhóm này.")
         else:
-            # Tạo bảng dữ liệu tiếng Việt cho các bản ghi Chắc chắn
+            # G11.02: bảo đảm khóa che số CCCD có mặc định bật trước khi tạo toggle
+            st.session_state.setdefault(KHOA_CHE_SO_CCCD, True)
+            # G11.02: tùy chọn xem đầy đủ số CCCD trên cả bảng; mặc định luôn che
+            che_so_cccd = bool(
+                st.toggle(
+                    "Che số CCCD trên bảng (chỉ hiện 4 số cuối)",
+                    key=KHOA_CHE_SO_CCCD,
+                    help=(
+                        "Bỏ chọn để xem đầy đủ số CCCD trên cả bảng; "
+                        "form Cần xem lại/Chưa rõ vẫn hiện đầy đủ."
+                    ),
+                )
+            )
+            # Tạo bảng dữ liệu tiếng Việt cho các bản ghi Chắc chắn (che số nếu bật)
             bang_chac_chan = _tao_bang_chac_chan(
-                ds_chac_chan, bang_ma, bang_ten_file
+                ds_chac_chan,
+                bang_ma,
+                bang_ten_file,
+                che_so_cccd=che_so_cccd,
             )
             # Cấu hình từng cột là ô văn bản để giữ số 0 đầu và định dạng ngày
             cau_hinh_cot = {}
@@ -2764,6 +2839,13 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
                     cau_hinh_cot[ten_cot] = st.column_config.TextColumn(
                         ten_cot,
                         help="Mã cố định dùng để ghép bản ghi khi lưu.",
+                    )
+                # G11.02: cột số CCCD khi đang che có chú thích riêng
+                elif che_so_cccd and ten_cot == COT_DU_LIEU_BANG["so_cccd"]:
+                    # Giải thích vì sao cột đang bị khóa và cách xem đầy đủ
+                    cau_hinh_cot[ten_cot] = st.column_config.TextColumn(
+                        ten_cot,
+                        help="Đang che 4 số cuối; bỏ chọn ô phía trên để xem/sửa đầy đủ.",
                     )
                 # Các cột còn lại đều là ô văn bản bình thường
                 else:
@@ -2779,13 +2861,19 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
             except (TypeError, ValueError):
                 # Bắt đầu lại từ phiên bản 0
                 phien_ban_bang = 0
-            # Bảng sửa nhanh: khóa cột mã và tên file, không cho thêm/xóa dòng
+            # Cột luôn bị khóa khi sửa bảng: mã bản ghi và tên file
+            ds_cot_khoa = [COT_MA_BAN_GHI, COT_TEN_FILE]
+            # G11.02: đang che số CCCD thì khóa luôn cột này để không sửa nhầm chuỗi đã che
+            if che_so_cccd:
+                # Thêm cột Số CCCD vào danh sách cột bị khóa
+                ds_cot_khoa.append(COT_DU_LIEU_BANG["so_cccd"])
+            # Bảng sửa nhanh: khóa cột mã, tên file (và Số CCCD nếu đang che), không thêm/xóa dòng
             bang_da_sua = st.data_editor(
                 bang_chac_chan,
                 key=f"bang_chac_chan_{phien_ban_bang}",
                 hide_index=True,
                 num_rows="fixed",
-                disabled=[COT_MA_BAN_GHI, COT_TEN_FILE],
+                disabled=ds_cot_khoa,
                 column_config=cau_hinh_cot,
             )
             # Nút lưu dữ liệu người dùng đã sửa trong bảng
@@ -2798,7 +2886,11 @@ def _hien_thi_ket_qua(ket_qua, ds_anh_tam, cau_hinh=None):
                 try:
                     # Áp dụng các dòng đã sửa, kiểm tra lại và phân loại lại theo ngưỡng hiện tại
                     ket_qua_moi, so_dong_da_sua = _ap_dung_sua_bang_chac_chan(
-                        ket_qua, bang_da_sua, bang_ma, cau_hinh=cau_hinh_dung
+                        ket_qua,
+                        bang_da_sua,
+                        bang_ma,
+                        cau_hinh=cau_hinh_dung,
+                        che_so_cccd=che_so_cccd,
                     )
                 # Có lỗi bất ngờ thì báo câu thân thiện, không lưu dữ liệu dở dang
                 except Exception:
@@ -2962,6 +3054,15 @@ def _luu_anh_tam(danh_sach_file):
                 "kich_thuoc": len(noi_dung),
             }
         )
+    # G11.01: không file nào hợp lệ thì xóa ngay thư mục tạm rỗng, tránh để lại rác
+    if not ds_anh_tam:
+        # Xóa thư mục tạm vừa tạo (chưa có file nào bên trong)
+        _xoa_thu_muc(thu_muc)
+        # Bỏ tham chiếu để lần chọn ảnh sau tạo thư mục mới
+        st.session_state[KHOA_THU_MUC_TAM] = None
+    else:
+        # Có ít nhất một file tạm: cập nhật mtime để giữ thư mục này khi dọn dẹp
+        _cham_thu_muc_tam(thu_muc)
     # Cập nhật kết quả vào phiên làm việc
     st.session_state[KHOA_ANH_TAM] = ds_anh_tam
     st.session_state[KHOA_CANH_BAO] = ds_canh_bao
@@ -3000,6 +3101,9 @@ def _chay_giao_dien():
         )
         # Ghi nhận đã dọn một lần cho phiên này
         st.session_state[KHOA_DA_DON_TAM_CU] = True
+    # G11.01: mỗi lần chạy lại thì cập nhật mtime thư mục tạm của phiên đang mở
+    # để tab/cửa sổ khác khi dọn dẹp không xóa nhầm thư mục còn đang dùng
+    _cham_thu_muc_tam(st.session_state.get(KHOA_THU_MUC_TAM))
 
     # G8.16: chèn CSS dùng chung, màu 3 nhóm lấy từ MAU_NHOM
     st.markdown(_tao_css_giao_dien(), unsafe_allow_html=True)

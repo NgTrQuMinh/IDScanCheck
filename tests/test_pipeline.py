@@ -1080,3 +1080,61 @@ def test_main_in_tong_ket_theo_thu_tu_3_nhom(capsys):
     assert "[L10]" in out
     assert "ro.bmp" in out
     assert "[L03]" in out
+
+# G11.02: main.py mặc định che số CCCD, chỉ hiện đầy đủ khi truyền che_so_cccd=False
+def test_g11_02_main_mac_dinh_che_cccd_va_cho_hien_day_du(capsys):
+    """Kiểm tra in_ban_ghi và in_tong_ket che số CCCD mặc định, có cờ mở đầy đủ."""
+    # Import main (không chạy main vì đã có if __name__)
+    import main
+
+    # Bản ghi giả hợp lệ có số CCCD mẫu
+    ban_ghi = BanGhi(
+        ten_file="anh_mau.jpg",
+        so_cccd=SO_CCCD_MAU,
+        ho_ten="Nguyễn Văn An",
+        nguon="qr",
+        trang_thai="chac_chan",
+    )
+    # Mặc định in một bản ghi thì che số CCCD, chỉ còn 4 số cuối
+    main.in_ban_ghi(ban_ghi)
+    out_che = capsys.readouterr().out
+    assert "********0001" in out_che
+    assert SO_CCCD_MAU not in out_che
+    # Truyền che_so_cccd=False thì in đầy đủ số CCCD
+    main.in_ban_ghi(ban_ghi, che_so_cccd=False)
+    out_day_du = capsys.readouterr().out
+    assert SO_CCCD_MAU in out_day_du
+    # Bảng tổng kết cũng che mặc định
+    ket_qua_mau = {
+        "chac_chan": [ban_ghi],
+        "can_xem_lai": [],
+        "chua_ro": [],
+    }
+    main.in_tong_ket(ket_qua_mau)
+    out_tong_ket_che = capsys.readouterr().out
+    assert "********0001" in out_tong_ket_che
+    assert SO_CCCD_MAU not in out_tong_ket_che
+    # Bảng tổng kết hiện đầy đủ khi tắt cờ che
+    main.in_tong_ket(ket_qua_mau, che_so_cccd=False)
+    out_tong_ket_day_du = capsys.readouterr().out
+    assert SO_CCCD_MAU in out_tong_ket_day_du
+
+
+# G11.02: tách cờ --hien-day-du khỏi danh sách đường dẫn ảnh trước khi xử lý
+def test_g11_02_tach_co_hien_day_du_khoi_danh_sach_duong_dan():
+    """Kiểm tra cờ --hien-day-du được nhận đúng vị trí và bỏ khỏi danh sách ảnh."""
+    # Import main để gọi hàm tách tham số thuần
+    import main
+
+    # Không có cờ thì giữ nguyên danh sách ảnh và trạng thái che
+    assert main._tach_tham_so(["anh1.jpg", "anh2.png"]) == (
+        ["anh1.jpg", "anh2.png"],
+        False,
+    )
+    # Cờ đứng giữa danh sách vẫn được nhận và bỏ khỏi danh sách ảnh
+    assert main._tach_tham_so(["anh1.jpg", "--hien-day-du", "anh2.png"]) == (
+        ["anh1.jpg", "anh2.png"],
+        True,
+    )
+    # Chỉ truyền mỗi cờ thì danh sách ảnh rỗng, main sẽ in hướng dẫn
+    assert main._tach_tham_so(["--hien-day-du"]) == ([], True)

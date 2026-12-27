@@ -1484,21 +1484,28 @@ def test_g8_10_tab_chac_chan_co_bang_sua_va_nut_luu(mo_app, monkeypatch):
     ]
     # Bản ghi phải có mã định danh duy nhất dạng BG-0001
     assert du_lieu.iloc[0][COT_MA_BAN_GHI] == "BG-0001"
-    # Giá trị hiển thị đúng dữ liệu của bản ghi, giữ số 0 đầu của CCCD
-    assert du_lieu.iloc[0]["Số CCCD"] == "001090000001"
+    # G11.02: mặc định bảng che số CCCD, chỉ hiện 4 số cuối
+    assert du_lieu.iloc[0]["Số CCCD"] == "********0001"
     assert du_lieu.iloc[0]["Họ và tên"] == "Nguyễn Văn An"
     # Cột tên file hiển thị tên file gốc thân thiện với người dùng
     assert du_lieu.iloc[0][COT_TEN_FILE] == "anh_mot.jpg"
-    # Hai cột mã bản ghi và tên file phải bị khóa không cho sửa
-    # Đọc cấu hình cột đã serialize để kiểm tra hai cột bị khóa
+    # G11.02: có đúng một tùy chọn che số CCCD và đang bật mặc định
+    assert len(at.toggle) == 1
+    assert at.toggle[0].value is True
+    # Đọc cấu hình cột đã serialize để kiểm tra cột bị khóa
     cau_hinh_cot = json.loads(bang.proto.columns)
     # Cột mã bản ghi phải bị khóa không cho sửa
     assert cau_hinh_cot[COT_MA_BAN_GHI].get("disabled") is True
     # Cột tên file phải bị khóa không cho sửa
     assert cau_hinh_cot[COT_TEN_FILE].get("disabled") is True
+    # G11.02: khi che thì cột Số CCCD cũng bị khóa để không ghi đè chuỗi đã che
+    assert cau_hinh_cot[COT_DU_LIEU_BANG["so_cccd"]].get("disabled") is True
     # Các cột dữ liệu còn lại phải cho phép sửa
     for ten_cot in COT_DU_LIEU_BANG.values():
-        # Không đặt disabled cho cột dữ liệu
+        # Bỏ qua cột Số CCCD đã kiểm tra ở trên
+        if ten_cot == COT_DU_LIEU_BANG["so_cccd"]:
+            continue
+        # Không đặt disabled cho cột dữ liệu còn lại
         assert cau_hinh_cot[ten_cot].get("disabled") is not True
     # Tìm nút Lưu thay đổi nằm trong tab Chắc chắn
     ds_nut_luu = [
@@ -3935,3 +3942,258 @@ def test_g9_06_loi_tao_file_bao_than_thien_va_khoa_nut(mo_app, monkeypatch):
     assert not any("chi_tiet_ky_thuat" in noi_dung for noi_dung in ds_loi)
     # Cả 2 nút tải bị khóa vì không tạo được file
     assert [d.proto.disabled for d in at.download_button] == [True, True]
+
+# G11.01: file không hợp lệ không để lại thư mục tạm rỗng trên ổ đĩa
+def test_g11_01_file_khong_hop_le_xoa_thu_muc_tam_rong(mo_app):
+    """Kiểm tra chọn toàn file sai loại thì thư mục tạm vừa tạo bị xóa ngay."""
+    # Mở ứng dụng ở trạng thái ban đầu
+    at = mo_app()
+    # Chọn một file sai loại duy nhất
+    at.file_uploader[0].set_value([("sai.txt", b"abc", "text/plain")])
+    # Chạy lại để xử lý danh sách file
+    at.run(timeout=30)
+    # Không phát sinh lỗi giao diện
+    assert not at.exception
+    # Không có ảnh tạm nào được chấp nhận
+    assert at.session_state["anh_tam"] == []
+    # Thư mục tạm rỗng đã bị xóa và bỏ tham chiếu khỏi phiên
+    assert at.session_state["thu_muc_tam"] is None
+
+
+# G11.01: phiên đang mở cập nhật mtime thư mục tạm để tab khác không dọn nhầm
+def test_g11_01_rerun_cap_nhat_mtime_thu_muc_tam_dang_dung(mo_app):
+    """Kiểm tra mỗi lần rerun thì mtime thư mục tạm được làm mới."""
+    # Mở ứng dụng và lưu tạm một ảnh hợp lệ
+    at = mo_app()
+    at.file_uploader[0].set_value([("anh.jpg", b"noi-dung", "image/jpeg")])
+    at.run(timeout=30)
+    # Lấy thư mục tạm của phiên
+    thu_muc = Path(at.session_state["thu_muc_tam"])
+    assert thu_muc.is_dir()
+    # Giả lập thư mục tạm đã cũ 30 giờ (quá mốc 24 giờ)
+    moc_cu = time.time() - 30 * 60 * 60
+    os.utime(thu_muc, (moc_cu, moc_cu))
+    # Chạy lại giao diện mà không đổi danh sách file
+    at.run(timeout=30)
+    # Không phát sinh lỗi
+    assert not at.exception
+    # mtime được làm mới về thời điểm hiện tại để không bị tab khác xóa nhầm
+    assert thu_muc.stat().st_mtime > moc_cu + 60 * 60
+
+
+# G11.02: bảng đang che không bao giờ ghi đè số CCCD thật kể cả khi sắp xếp
+def test_g11_02_bang_che_khong_ghi_de_cccd_khi_sap_xep_va_sua_truong_khac():
+    """Kiểm tra sửa cột khác trên bảng đã che, kể cả bảng bị đảo dòng."""
+    # Hai bản ghi Chắc chắn giả với số CCCD khác nhau
+    ban_ghi_a = _tao_ban_ghi_chac_chan_mau(
+        "anh_mot.jpg", "001090000001", "Nguyễn Văn An"
+    )
+    ban_ghi_b = _tao_ban_ghi_chac_chan_mau(
+        "anh_hai.jpg", "001090000002", "Trần Văn Bình"
+    )
+    # Kết quả ban đầu có 2 bản ghi ở nhóm Chắc chắn
+    ket_qua = {
+        "chac_chan": [ban_ghi_a, ban_ghi_b],
+        "can_xem_lai": [],
+        "chua_ro": [],
+    }
+    # Cấp mã định danh cho từng bản ghi
+    bang_ma = _dam_bao_ma_ban_ghi(ket_qua)
+    # Tạo bảng ở chế độ đang che số CCCD
+    bang_che = _tao_bang_chac_chan(
+        ket_qua["chac_chan"], bang_ma, che_so_cccd=True
+    )
+    # Cột Số CCCD chỉ còn 4 số cuối, các cột khác giữ nguyên
+    assert list(bang_che["Số CCCD"]) == ["********0001", "********0002"]
+    assert list(bang_che["Họ và tên"]) == ["Nguyễn Văn An", "Trần Văn Bình"]
+    # Đảo thứ tự dòng (mô phỏng người dùng sắp xếp bảng) nhưng không sửa gì
+    bang_dao = bang_che.iloc[::-1].reset_index(drop=True)
+    ket_qua_dao, so_dong_dao = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang_dao, bang_ma, che_so_cccd=True
+    )
+    # Không có thay đổi nào và CCCD thật không bị ghi đè bởi chuỗi đã che
+    assert so_dong_dao == 0
+    assert ket_qua_dao is ket_qua
+    assert ban_ghi_a.so_cccd == "001090000001"
+    assert ban_ghi_b.so_cccd == "001090000002"
+    # Đảo dòng, sửa họ tên của A và cố tình gửi giá trị lạ vào cột Số CCCD
+    bang_sua = bang_che.iloc[::-1].reset_index(drop=True).copy()
+    ma_a = bang_ma[id(ban_ghi_a)]
+    dong_a = bang_sua.index[bang_sua[COT_MA_BAN_GHI] == ma_a][0]
+    bang_sua.loc[dong_a, "Họ và tên"] = "Nguyễn Văn An Sửa"
+    bang_sua["Số CCCD"] = "999999999999"
+    # Áp dụng sửa trong trạng thái bảng đang che
+    ket_qua_moi, so_dong = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang_sua, bang_ma, che_so_cccd=True
+    )
+    # Đúng 1 bản ghi đổi, ghép theo mã chứ không theo vị trí dòng
+    assert so_dong == 1
+    assert ban_ghi_a.ho_ten == "Nguyễn Văn An Sửa"
+    assert ban_ghi_b.ho_ten == "Trần Văn Bình"
+    # Số CCCD thật của cả 2 bản ghi vẫn nguyên vẹn
+    assert ban_ghi_a.so_cccd == "001090000001"
+    assert ban_ghi_b.so_cccd == "001090000002"
+    # A rời Chắc chắn do dữ liệu sửa tay chưa xác nhận, B vẫn ở Chắc chắn
+    assert ban_ghi_a not in ket_qua_moi["chac_chan"]
+    assert ban_ghi_b in ket_qua_moi["chac_chan"]
+    # Phòng thủ thêm: dù cờ che tắt, giá trị chứa dấu * cũng không ghi đè CCCD
+    # Tạo lại bảng từ dữ liệu hiện tại để không lẫn thay đổi họ tên vừa lưu ở trên
+    bang_sao = _tao_bang_chac_chan(
+        ket_qua["chac_chan"], bang_ma, che_so_cccd=True
+    )
+    ket_qua_sao, so_dong_sao = _ap_dung_sua_bang_chac_chan(
+        ket_qua, bang_sao, bang_ma
+    )
+    assert so_dong_sao == 0
+    assert ket_qua_sao is ket_qua
+    assert ban_ghi_a.so_cccd == "001090000001"
+    assert ban_ghi_b.so_cccd == "001090000002"
+
+
+# G11.02: AppTest mặc định che bảng Chắc chắn, toggle xem đầy đủ và form vẫn đủ
+def test_g11_02_apptest_toggle_che_bang_va_form_van_hien_day_du(
+    mo_app, monkeypatch
+):
+    """Kiểm tra bảng Chắc chắn che mặc định, mở khóa xem đủ bằng toggle."""
+
+    # Pipeline giả trả về đủ 3 nhóm, mỗi nhóm một bản ghi
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy danh sách đường dẫn ảnh tạm
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi Chắc chắn hợp lệ
+        ban_ghi_chac = _tao_ban_ghi_chac_chan_mau(
+            Path(ds_duong_dan[0]).name, "001090000001", "Nguyễn Văn An"
+        )
+        # Bản ghi Cần xem lại do lỗi mềm số CCCD
+        ban_ghi_xem = _tao_ban_ghi_chac_chan_mau(
+            Path(ds_duong_dan[1]).name, "001090000002", "Trần Thị Bình"
+        )
+        ban_ghi_xem.trang_thai = "can_xem_lai"
+        ban_ghi_xem.ly_do = [
+            tao_ly_do("L06", "so_cccd", "Số CCCD chưa chắc chắn")
+        ]
+        # Bản ghi Chưa rõ không đọc được thông tin
+        ban_ghi_ro = BanGhi(
+            ten_file=Path(ds_duong_dan[2]).name,
+            so_cccd="001090000003",
+            ho_ten="Lê Văn Cường",
+            ngay_sinh="02/02/1992",
+            trang_thai="chua_ro",
+            ly_do=[tao_ly_do("L02", None, "Không đọc được thông tin trên thẻ")],
+        )
+        # Trả về đúng 3 nhóm
+        return {
+            "chac_chan": [ban_ghi_chac],
+            "can_xem_lai": [ban_ghi_xem],
+            "chua_ro": [ban_ghi_ro],
+        }
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở app, tải 3 ảnh giả và bắt đầu trích xuất
+    at = mo_app()
+    _tai_anh_gia_va_trich_xuat(at)
+    # Không phát sinh lỗi giao diện
+    assert not at.exception
+    # Có đúng một toggle che số CCCD, đang bật mặc định
+    assert len(at.toggle) == 1
+    assert at.toggle[0].label == "Che số CCCD trên bảng (chỉ hiện 4 số cuối)"
+    assert at.toggle[0].value is True
+    # Bảng Chắc chắn đang che, chỉ còn 4 số cuối của CCCD
+    bang = at.dataframe[0]
+    assert bang.value.iloc[0]["Số CCCD"] == "********0001"
+    # Cột Số CCCD đang bị khóa khi che
+    cau_hinh_cot = json.loads(bang.proto.columns)
+    assert cau_hinh_cot[COT_DU_LIEU_BANG["so_cccd"]].get("disabled") is True
+    # Form Cần xem lại vẫn hiển thị đầy đủ số CCCD
+    o_so_cccd_xem = [
+        o for o in at.tabs[1].text_input if (o.key or "").endswith("_so_cccd")
+    ][0]
+    assert o_so_cccd_xem.value == "001090000002"
+    # Form Chưa rõ vẫn hiển thị đầy đủ số CCCD
+    o_so_cccd_ro = [
+        o for o in at.tabs[2].text_input if o.label == "Số CCCD"
+    ][0]
+    assert o_so_cccd_ro.value == "001090000003"
+    # Người dùng bỏ chọn toggle để xem đầy đủ số CCCD trên cả bảng
+    at.toggle[0].set_value(False)
+    at.run(timeout=30)
+    # Không phát sinh lỗi giao diện
+    assert not at.exception
+    # Toggle đang tắt và bảng hiện đầy đủ số CCCD
+    assert at.toggle[0].value is False
+    bang_mo = at.dataframe[0]
+    assert bang_mo.value.iloc[0]["Số CCCD"] == "001090000001"
+    # Cột Số CCCD được mở khóa để có thể sửa khi xem đầy đủ
+    cau_hinh_mo = json.loads(bang_mo.proto.columns)
+    assert cau_hinh_mo[COT_DU_LIEU_BANG["so_cccd"]].get("disabled") is not True
+    # Form Cần xem lại và Chưa rõ vẫn giữ số CCCD đầy đủ
+    o_so_cccd_xem = [
+        o for o in at.tabs[1].text_input if (o.key or "").endswith("_so_cccd")
+    ][0]
+    assert o_so_cccd_xem.value == "001090000002"
+    o_so_cccd_ro = [
+        o for o in at.tabs[2].text_input if o.label == "Số CCCD"
+    ][0]
+    assert o_so_cccd_ro.value == "001090000003"
+    # Bật lại toggle thì bảng quay về trạng thái che
+    at.toggle[0].set_value(True)
+    at.run(timeout=30)
+    assert not at.exception
+    assert at.dataframe[0].value.iloc[0]["Số CCCD"] == "********0001"
+
+
+# G11.02: bắt đầu lô mới hoặc đổi danh sách ảnh thì mặc định che lại
+def test_g11_02_apptest_lo_moi_mac_dinh_che_lai(mo_app, monkeypatch):
+    """Kiểm tra toggle xem đầy đủ tự bật lại chế độ che khi bắt đầu lô mới."""
+
+    # Pipeline giả luôn trả về một bản ghi Chắc chắn với dữ liệu giả
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy tên file tạm đầu tiên
+        ten_file = Path(list(danh_sach_duong_dan)[0]).name
+        # Tạo bản ghi Chắc chắn hợp lệ
+        ban_ghi = _tao_ban_ghi_chac_chan_mau(ten_file)
+        # Trả về nhóm Chắc chắn
+        return {"chac_chan": [ban_ghi], "can_xem_lai": [], "chua_ro": []}
+
+    # Gắn pipeline giả vào module core.pipeline
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và tải ảnh đầu tiên
+    at = mo_app()
+    at.file_uploader[0].set_value([("anh_mot.jpg", b"noi-dung", "image/jpeg")])
+    at.run(timeout=30)
+    # Bấm bắt đầu trích xuất rồi chạy lại
+    at.button[0].click()
+    at.run(timeout=30)
+    # Không phát sinh lỗi và bảng đang che mặc định
+    assert not at.exception
+    assert at.toggle[0].value is True
+    assert at.dataframe[0].value.iloc[0]["Số CCCD"] == "********0001"
+    # Người dùng bỏ che để xem đầy đủ
+    at.toggle[0].set_value(False)
+    at.run(timeout=30)
+    assert at.toggle[0].value is False
+    # Bấm Bắt đầu trích xuất lần nữa trên cùng danh sách: coi như lô mới
+    [b for b in at.button if b.label == "Bắt đầu trích xuất"][0].click()
+    at.run(timeout=30)
+    # Không phát sinh lỗi và bảng tự quay về che mặc định
+    assert not at.exception
+    assert at.toggle[0].value is True
+    assert at.dataframe[0].value.iloc[0]["Số CCCD"] == "********0001"
+    # Lại bỏ che rồi đổi sang danh sách ảnh khác
+    at.toggle[0].set_value(False)
+    at.run(timeout=30)
+    assert at.toggle[0].value is False
+    at.file_uploader[0].set_value([("anh_hai.png", b"noi-dung-2", "image/png")])
+    at.run(timeout=30)
+    # Bắt đầu trích xuất lô ảnh mới
+    [b for b in at.button if b.label == "Bắt đầu trích xuất"][0].click()
+    at.run(timeout=30)
+    # Không phát sinh lỗi và bảng lại che số CCCD
+    assert not at.exception
+    assert at.toggle[0].value is True
+    assert at.dataframe[0].value.iloc[0]["Số CCCD"] == "********0001"

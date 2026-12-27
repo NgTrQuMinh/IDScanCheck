@@ -361,8 +361,8 @@ def doc_cccd_tu_qr(duong_dan):
 
         # Không đọc được ảnh thì dừng và trả lý do
         if anh is None:
-            # Ghi log chỉ có tên file, không có dữ liệu QR/số CCCD
-            logger.warning("Không đọc được CCCD từ QR ở file %s: không đọc được ảnh", ten_file)
+            # Ghi log không kèm tên file, không có dữ liệu QR/số CCCD (G11.01)
+            logger.warning("Không đọc được CCCD từ QR: không đọc được ảnh")
             # Trả lỗi có kiểm soát
             return None, f"Không đọc được file ảnh: {ten_file}"
 
@@ -371,8 +371,8 @@ def doc_cccd_tu_qr(duong_dan):
 
         # Không đọc được mã QR nào thì dừng và trả lý do
         if chuoi_qr is None:
-            # Ghi log chỉ có tên file, không có nội dung QR
-            logger.warning("Không đọc được CCCD từ QR ở file %s: không tìm thấy mã QR", ten_file)
+            # Ghi log không kèm tên file, không có nội dung QR (G11.01)
+            logger.warning("Không đọc được CCCD từ QR: không tìm thấy mã QR")
             # Trả lỗi có kiểm soát
             return None, f"Không đọc được mã QR trong ảnh: {ten_file}"
 
@@ -381,8 +381,8 @@ def doc_cccd_tu_qr(duong_dan):
 
         # Cấu trúc QR không đúng thì đây là lỗi duy nhất làm mất bản ghi
         if du_lieu is None:
-            # Ghi log tên file và lý do tách (lý do chỉ nói số phần tử, không có nội dung QR)
-            logger.warning("Không tách được chuỗi QR ở file %s: %s", ten_file, ly_do_tach)
+            # Ghi log lý do tách, không kèm tên file hay nội dung QR (G11.01)
+            logger.warning("Không tách được chuỗi QR: %s", ly_do_tach)
             # Trả lỗi có kiểm soát
             return None, f"Không tách được dữ liệu QR: {ly_do_tach}"
 
@@ -416,8 +416,8 @@ def doc_cccd_tu_qr(duong_dan):
             do_tin_cay=None,
         )
 
-        # Ghi log thành công: CHỈ tên file và tên biến thể, không ghi nội dung QR/số CCCD
-        logger.info("Đọc CCCD từ QR thành công: file=%s, biến thể=%s", ten_file, ten_bien_the)
+        # Ghi log thành công: chỉ tên biến thể, không ghi tên file/nội dung QR/số CCCD (G11.01)
+        logger.info("Đọc CCCD từ QR thành công: biến thể=%s", ten_bien_the)
 
         # Thành công: trả bản ghi, không có lý do lỗi
         return ban_ghi, None
@@ -425,10 +425,9 @@ def doc_cccd_tu_qr(duong_dan):
     except Exception as loi:
         # Mọi lỗi bất ngờ: cố ghi log tên file + loại lỗi rồi vẫn trả lỗi có kiểm soát
         try:
-            # Ghi log kỹ thuật, không có nội dung QR hay số CCCD
+            # Ghi log kỹ thuật, không có tên file, nội dung QR hay số CCCD (G11.01)
             cau_hinh_logger().warning(
-                "Lỗi bất ngờ khi đọc CCCD từ QR ở file %s: %s",
-                ten_file or "(không rõ)",
+                "Lỗi bất ngờ khi đọc CCCD từ QR: %s",
                 type(loi).__name__,
             )
         except Exception:

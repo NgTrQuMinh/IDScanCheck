@@ -141,14 +141,14 @@ def _gan_loi_he_thong(ban_ghi: BanGhi) -> BanGhi:
     return ban_ghi
 
 
-# Ghi log lỗi bất ngờ ngắn gọn: chỉ tên file và loại lỗi, không ghi dữ liệu CCCD
+# Ghi log lỗi bất ngờ ngắn gọn: chỉ loại lỗi, không ghi tên file hay dữ liệu CCCD (G11.01)
 def _ghi_log_loi(ten_file: str, loi: Exception) -> None:
-    """Ghi cảnh báo vào logger chung, tuyệt đối không ghi nội dung ảnh/CCCD."""
+    """Ghi cảnh báo vào logger chung; bỏ qua ten_file để log không lưu tên file người dùng."""
     # Bọc try/except để lỗi logger không làm sập pipeline
     try:
-        # Ghi tên file và loại ngoại lệ
+        # Chỉ ghi loại ngoại lệ (không ghi tên file gốc/tạm hay nội dung CCCD)
         cau_hinh_logger().warning(
-            "Lỗi bất ngờ khi xử lý ảnh %s: %s", ten_file, type(loi).__name__
+            "Lỗi bất ngờ khi xử lý ảnh: %s", type(loi).__name__
         )
     # Bỏ qua mọi lỗi khi ghi log
     except Exception:
@@ -389,10 +389,8 @@ def _thu_chuan_hoa_bang_ai(van_ban_ocr: str, ten_file: str) -> Optional[dict]:
         return None
     # Chỉ nhận kết quả là dict; None nghĩa là AI lỗi, phải quay về OCR
     if not isinstance(du_lieu_ai, dict):
-        # Ghi log ngắn (chỉ tên file), không ghi nội dung AI/OCR
-        cau_hinh_logger().warning(
-            "Không dùng được kết quả AI cho ảnh %s; quay về OCR", ten_file
-        )
+        # Ghi log ngắn, không ghi tên file hay nội dung AI/OCR (G11.01)
+        cau_hinh_logger().warning("Không dùng được kết quả AI; quay về OCR")
         # Báo không dùng được kết quả AI
         return None
     # Trả dữ liệu AI đã vượt kiểm tra
@@ -431,8 +429,8 @@ def _xu_ly_ocr(
     canh_bao_anh = _gop_canh_bao(canh_bao_anh, canh_bao_pp)
     # Ảnh đọc được nhưng tiền xử lý không ra ảnh: coi là lỗi xử lý hệ thống
     if anh_xu_ly is None:
-        # Ghi log ngắn gọn
-        cau_hinh_logger().warning("Tiền xử lý ảnh không thành công: %s", ten_file)
+        # Ghi log ngắn gọn, không kèm tên file (G11.01)
+        cau_hinh_logger().warning("Tiền xử lý ảnh không thành công")
         # Trả L13 để không nhầm với ảnh không có chữ
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # --- Bước 2: OCR ---
@@ -447,14 +445,14 @@ def _xu_ly_ocr(
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # ocr_anh trả None (lỗi khởi tạo/predict) -> L13, không phải L02
     if ket_qua_ocr is None:
-        # Ghi log hệ thống OCR lỗi
-        cau_hinh_logger().warning("OCR lỗi hệ thống khi xử lý ảnh: %s", ten_file)
+        # Ghi log hệ thống OCR lỗi, không kèm tên file (G11.01)
+        cau_hinh_logger().warning("OCR lỗi hệ thống khi xử lý ảnh")
         # Trả L13
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # Kết quả OCR phải là list/tuple
     if not isinstance(ket_qua_ocr, (list, tuple)):
-        # Ghi log dữ liệu OCR sai kiểu
-        cau_hinh_logger().warning("OCR trả kết quả không hợp lệ: %s", ten_file)
+        # Ghi log dữ liệu OCR sai kiểu, không kèm tên file (G11.01)
+        cau_hinh_logger().warning("OCR trả kết quả không hợp lệ")
         # Trả L13
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # OCR hợp lệ nhưng không có dòng chữ nào -> L02
@@ -477,8 +475,8 @@ def _xu_ly_ocr(
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # Danh sách dòng sau sắp xếp phải là list/tuple
     if not isinstance(cac_dong, (list, tuple)):
-        # Ghi log sai kiểu
-        cau_hinh_logger().warning("Sắp xếp dòng OCR trả kết quả không hợp lệ: %s", ten_file)
+        # Ghi log sai kiểu, không kèm tên file (G11.01)
+        cau_hinh_logger().warning("Sắp xếp dòng OCR trả kết quả không hợp lệ")
         # Trả L13
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # Không còn dòng chữ dùng được sau khi sắp xếp -> L02
@@ -502,8 +500,8 @@ def _xu_ly_ocr(
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # tach_truong_tu_ocr trả None/sai kiểu là lỗi hệ thống
     if not isinstance(ban_ghi_ocr, BanGhi):
-        # Ghi log ngắn gọn
-        cau_hinh_logger().warning("Không tạo được bản ghi OCR: %s", ten_file)
+        # Ghi log ngắn gọn, không kèm tên file (G11.01)
+        cau_hinh_logger().warning("Không tạo được bản ghi OCR")
         # Trả L13
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
     # Đảm bảo nguồn dữ liệu OCR đúng quy ước
@@ -539,8 +537,8 @@ def _process_file_core(
         # --- Bước 0: kiểm tra file đầu vào trước khi đọc ảnh ---
         # File phải tồn tại thật và là file thường (không phải thư mục)
         if not duong_dan_path.is_file():
-            # Ghi log không tìm thấy file
-            cau_hinh_logger().warning("Không tìm thấy file ảnh: %s", ten_file)
+            # Ghi log không tìm thấy file, không kèm tên file (G11.01)
+            cau_hinh_logger().warning("Không tìm thấy file ảnh")
             # Trả L03 theo quy tắc đầu vào
             return _tao_ban_ghi_loi(ten_file, "L03")
         # Kiểm tra phần mở rộng có nằm trong danh sách cho phép hay không
@@ -549,8 +547,8 @@ def _process_file_core(
         dinh_dang_cho_phep = tuple(str(dinh_dang).lower() for dinh_dang in DINH_DANG_ANH_CHO_PHEP)
         # Sai định dạng -> L03
         if duoi not in dinh_dang_cho_phep:
-            # Ghi log sai định dạng (chỉ tên file và đuôi)
-            cau_hinh_logger().warning("Sai định dạng ảnh (%s): %s", duoi, ten_file)
+            # Ghi log sai định dạng, chỉ nêu đuôi file (G11.01)
+            cau_hinh_logger().warning("Sai định dạng ảnh (%s)", duoi)
             # Trả L03
             return _tao_ban_ghi_loi(ten_file, "L03")
         # Lấy kích thước file (byte) để kiểm tra giới hạn 5 MB
@@ -559,16 +557,16 @@ def _process_file_core(
             kich_thuoc = duong_dan_path.stat().st_size
         # Không lấy được kích thước (quyền, file bị khóa, ...) -> coi như file lỗi
         except OSError as loi:
-            # Ghi log tên file + loại lỗi
+            # Ghi log loại lỗi, không kèm tên file (G11.01)
             cau_hinh_logger().warning(
-                "Không đọc được thông tin file %s: %s", ten_file, type(loi).__name__
+                "Không đọc được thông tin file ảnh: %s", type(loi).__name__
             )
             # Trả L03
             return _tao_ban_ghi_loi(ten_file, "L03")
         # File lớn hơn 5 MB -> L03
         if kich_thuoc > DUNG_LUONG_TOI_DA_BYTE:
-            # Ghi log vượt dung lượng
-            cau_hinh_logger().warning("Ảnh vượt quá dung lượng cho phép: %s", ten_file)
+            # Ghi log vượt dung lượng, không kèm tên file (G11.01)
+            cau_hinh_logger().warning("Ảnh vượt quá dung lượng cho phép")
             # Trả L03
             return _tao_ban_ghi_loi(ten_file, "L03")
         # Giải mã ảnh thành mảng BGR; lỗi/hỏng/rỗng trả None
@@ -822,11 +820,9 @@ def process_nhieu(
             trang_thai = phan_loai(ban_ghi, cau_hinh=cau_hinh)
         # Lỗi bất ngờ khi phân loại -> gắn L13 và xếp chua_ro
         except Exception as loi:
-            # Ghi log tên file + loại lỗi
+            # Ghi log loại lỗi, không kèm tên file (G11.01)
             cau_hinh_logger().warning(
-                "Lỗi phân loại ảnh %s: %s",
-                getattr(ban_ghi, "ten_file", "?"),
-                type(loi).__name__,
+                "Lỗi phân loại ảnh: %s", type(loi).__name__
             )
             # Gắn L13 và đặt chua_ro
             _gan_loi_he_thong(ban_ghi)
