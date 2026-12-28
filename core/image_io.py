@@ -80,6 +80,36 @@ def doc_anh(duong_dan):
     return anh
 
 
+# G13.02: giải mã ảnh trực tiếp từ bytes trong bộ nhớ (ảnh camera chưa ghi đĩa)
+def doc_anh_tu_bytes(noi_dung):
+    """Giải mã bytes ảnh thành mảng BGR; trả None nếu rỗng/hỏng/không phải ảnh."""
+    # Lấy logger chung để ghi loại lỗi ngắn gọn, không ghi nội dung ảnh
+    logger = cau_hinh_logger()
+    # Không có dữ liệu thì không thể giải mã
+    if not noi_dung:
+        # Trả None để nơi gọi biết ảnh rỗng
+        return None
+    # Bọc lỗi numpy/OpenCV để không làm sập ứng dụng
+    try:
+        # Đổi bytes thành mảng uint8 1 chiều để cv2.imdecode đọc
+        mang_byte = np.frombuffer(noi_dung, dtype=np.uint8)
+        # Giải mã thành ảnh màu BGR 3 kênh
+        anh = cv2.imdecode(mang_byte, cv2.IMREAD_COLOR)
+    except Exception as loi:
+        # Chỉ ghi loại lỗi, không ghi dữ liệu ảnh
+        logger.warning("Không giải mã được ảnh từ bộ nhớ: %s", type(loi).__name__)
+        # Trả None để nơi gọi xử lý an toàn
+        return None
+    # Dữ liệu rỗng hoặc không phải ảnh thì cv2.imdecode trả None
+    if anh is None:
+        # Ghi log ngắn gọn
+        logger.warning("Dữ liệu ảnh trong bộ nhớ rỗng hoặc hỏng")
+        # Trả None để nơi gọi báo lỗi thân thiện
+        return None
+    # Trả ảnh BGR đã giải mã
+    return anh
+
+
 # Ghi một mảng ảnh BGR ra file PNG (dùng cho trang PDF tạm của G13.01)
 def ghi_anh_png(duong_dan, anh):
     """Ghi ảnh BGR ra file PNG; trả True nếu thành công, False nếu lỗi."""

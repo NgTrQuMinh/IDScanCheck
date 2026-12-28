@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 from openpyxl import load_workbook
 import pandas as pd
 import pytest
@@ -64,7 +66,9 @@ from app.app import (
 )
 from core import exporter, pipeline
 from core.classifier import phan_loai, thu_thap_ly_do
+from core.image_io import doc_anh
 from core.models import BanGhi, tao_ly_do
+from core.preprocess import danh_gia_anh
 from config import CAU_HINH, MAU_NHOM, SO_TRANG_PDF_TOI_DA
 from tests.pdf_gia import tao_pdf_mat_khau, tao_pdf_nhieu_trang
 
@@ -93,6 +97,26 @@ def _co_thong_bao(at, noi_dung):
     )
     # Trả True nếu tìm thấy nội dung cần kiểm tra
     return any(noi_dung in str(khoi.value) for khoi in cac_khoi)
+
+
+# G13.02: tìm nút bắt đầu trích xuất theo khóa thay vì theo thứ tự nút
+def _nut_bat_dau(at):
+    """Trả về nút 'Bắt đầu trích xuất' theo key cố định, tránh lệch do nút xóa ảnh."""
+    # Tìm theo key ổn định của nút bắt đầu
+    ds_nut = [b for b in at.button if (b.key or "") == "nut_bat_dau_trich_xuat"]
+    # Phòng thủ nếu key đổi thì tìm theo nhãn
+    if not ds_nut:
+        # Tìm theo nhãn hiển thị
+        ds_nut = [b for b in at.button if b.label == "Bắt đầu trích xuất"]
+    # Trả về nút đầu tiên tìm được
+    return ds_nut[0]
+
+
+# G13.02: lấy 3 tab kết quả (bỏ qua 2 tab nhập ảnh phía trước)
+def _tabs_ket_qua(at):
+    """Trả về danh sách 3 tab kết quả của vùng hiển thị kết quả."""
+    # Tab kết quả nằm sau 2 tab nhập ảnh
+    return list(at.tabs[2:])
 
 
 # Lấy toàn bộ nội dung các khối cảnh báo đang hiển thị
@@ -504,12 +528,12 @@ def test_g8_06_bam_nut_cap_nhat_tien_do_luu_ket_qua_va_rerun_khong_chay_lai(
     at.run(timeout=30)
     # Không phát sinh lỗi và nút bắt đầu được bật khi có ảnh hợp lệ
     assert not at.exception
-    assert at.button[0].disabled is False
+    assert _nut_bat_dau(at).disabled is False
     # Ghi lại danh sách đường dẫn tạm mà app đã tạo
     ds_tam = [muc["duong_dan_tam"] for muc in at.session_state["anh_tam"]]
 
     # Bấm nút bắt đầu trích xuất rồi chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     # Không có ngoại lệ lọt ra giao diện
     assert not at.exception
@@ -576,7 +600,7 @@ def test_g8_06_bam_nut_cap_nhat_tien_do_luu_ket_qua_va_rerun_khong_chay_lai(
     at.file_uploader[0].clear()
     at.run(timeout=30)
     assert not at.exception
-    assert at.button[0].disabled is True
+    assert _nut_bat_dau(at).disabled is True
     assert at.session_state["ket_qua"] is None
 
 
@@ -648,7 +672,7 @@ def test_g8_06_dong_tien_do_chuyen_tu_dang_xu_ly_sang_da_xu_ly(
     cac_cap_nhat.clear()
 
     # Bấm nút bắt đầu trích xuất rồi chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
 
@@ -722,7 +746,7 @@ def test_g8_06_chi_dua_anh_hop_le_vao_pipeline(mo_app, monkeypatch):
     # Ghi lại đường dẫn tạm của ảnh hợp lệ duy nhất
     ds_tam_hop_le = [at.session_state["anh_tam"][0]["duong_dan_tam"]]
     # Bấm nút trích xuất và chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     # Pipeline chỉ nhận đúng một đường dẫn của ảnh hợp lệ
     assert not at.exception
@@ -750,7 +774,7 @@ def test_g8_06_pipeline_loi_bao_than_thien_va_khong_luu_ket_qua(
     )
     at.run(timeout=30)
     # Bấm nút trích xuất rồi chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     # App tự bắt lỗi nên không có ngoại lệ lọt ra giao diện
     assert not at.exception
@@ -829,7 +853,7 @@ def test_g8_07_tach_loi_chat_luong_anh_va_loi_du_lieu(mo_app, monkeypatch):
     )
     at.run(timeout=30)
     # Bấm nút trích xuất rồi chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Có 3 khối cảnh báo: ảnh xấu, lỗi dữ liệu và cảnh báo xuất file còn bản ghi nghi ngờ
@@ -933,7 +957,7 @@ def test_g8_07_ghep_ten_truong_tieng_viet_va_bo_qua_truong_la(mo_app, monkeypatc
     )
     at.run(timeout=30)
     # Bấm nút trích xuất rồi chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Lấy cảnh báo chứa câu hướng dẫn đầu tiên
@@ -1005,7 +1029,7 @@ def test_g8_07_ma_la_va_ban_ghi_khong_co_ly_do(mo_app, monkeypatch):
     )
     at.run(timeout=30)
     # Bấm nút trích xuất rồi chạy lại ứng dụng
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Mã lạ hiển thị thông báo gốc, không lộ mã kỹ thuật
@@ -1067,7 +1091,7 @@ def test_g8_08_the_thong_ke_3_nhom_dung_nhan_so_luong_va_mau(mo_app, monkeypatch
     )
     at.run(timeout=30)
     # Bấm nút trích xuất và chạy lại giao diện
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Phải có đúng 3 thẻ thống kê theo thứ tự Chắc chắn, Cần xem lại, Chưa rõ
@@ -1152,28 +1176,30 @@ def test_g8_09_ba_tab_kem_so_luong_va_canh_bao_dung_tab(mo_app, monkeypatch):
     )
     at.run(timeout=30)
     # Bấm nút trích xuất rồi chạy lại giao diện
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
-    # Phải có đúng 3 tab với nhãn kèm số lượng lấy từ session_state
-    assert len(at.tabs) == 3
+    # G13.02: có 2 tab nhập ảnh và đúng 3 tab kết quả với nhãn kèm số lượng
+    assert len(at.tabs) == 5
     assert [tab.label for tab in at.tabs] == [
+        "Tải ảnh/PDF",
+        "Chụp ảnh",
         "Chắc chắn (1)",
         "Cần xem lại (2)",
         "Chưa rõ (1)",
     ]
     # Tab Chắc chắn không có cảnh báo nào
-    assert len(at.tabs[0].warning) == 0
+    assert len(at.tabs[2].warning) == 0
     # Tab Cần xem lại có đúng 2 cảnh báo ứng với 2 bản ghi
-    assert len(at.tabs[1].warning) == 2
+    assert len(at.tabs[3].warning) == 2
     # Cảnh báo lỗi số CCCD dùng câu kiểm tra và sửa tay
-    noi_dung_canh_bao = [str(cb.value) for cb in at.tabs[1].warning]
+    noi_dung_canh_bao = [str(cb.value) for cb in at.tabs[3].warning]
     assert any("kiểm tra và sửa tay số CCCD" in noi_dung for noi_dung in noi_dung_canh_bao)
     # Cảnh báo thiếu họ tên dùng câu hướng dẫn nhập tay
     assert any("Thiếu họ tên" in noi_dung for noi_dung in noi_dung_canh_bao)
     # Tab Chưa rõ có đúng 1 cảnh báo ảnh mờ dùng câu chụp lại
-    assert len(at.tabs[2].warning) == 1
-    assert "chụp lại" in str(at.tabs[2].warning[0].value)
+    assert len(at.tabs[4].warning) == 1
+    assert "chụp lại" in str(at.tabs[4].warning[0].value)
 
 
 # G8.09: nhóm rỗng vẫn có tab kèm số 0 và thông báo không có bản ghi
@@ -1195,17 +1221,19 @@ def test_g8_09_nhom_rong_van_co_tab_va_thong_bao(mo_app, monkeypatch):
     )
     at.run(timeout=30)
     # Bấm nút trích xuất rồi chạy lại giao diện
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
-    # Vẫn có 3 tab với số lượng 0
+    # Vẫn có 3 tab kết quả với số lượng 0 (sau 2 tab nhập ảnh của G13.02)
     assert [tab.label for tab in at.tabs] == [
+        "Tải ảnh/PDF",
+        "Chụp ảnh",
         "Chắc chắn (0)",
         "Cần xem lại (0)",
         "Chưa rõ (0)",
     ]
-    # Cả 3 tab đều có thông báo nhóm rỗng
-    for tab in at.tabs:
+    # Cả 3 tab kết quả đều có thông báo nhóm rỗng
+    for tab in _tabs_ket_qua(at):
         assert any(
             "Chưa có bản ghi nào" in str(khoi.value) for khoi in tab.info
         )
@@ -1467,7 +1495,7 @@ def test_g8_10_tab_chac_chan_co_bang_sua_va_nut_luu(mo_app, monkeypatch):
     )
     at.run(timeout=30)
     # Bấm nút bắt đầu trích xuất rồi chạy lại giao diện
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Tab Chắc chắn có đúng 1 bảng dữ liệu (st.data_editor)
@@ -1510,7 +1538,7 @@ def test_g8_10_tab_chac_chan_co_bang_sua_va_nut_luu(mo_app, monkeypatch):
         assert cau_hinh_cot[ten_cot].get("disabled") is not True
     # Tìm nút Lưu thay đổi nằm trong tab Chắc chắn
     ds_nut_luu = [
-        nut for nut in at.tabs[0].button if nut.label == "Lưu thay đổi"
+        nut for nut in at.tabs[2].button if nut.label == "Lưu thay đổi"
     ]
     # Phải có đúng 1 nút lưu
     assert len(ds_nut_luu) == 1
@@ -1675,12 +1703,14 @@ def test_g8_13_the_va_tab_cap_nhat_so_luong_sau_khi_chuyen_nhom(mo_app, monkeypa
     )
     at.run(timeout=30)
     # Bấm nút trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Ban đầu thẻ và tab hiển thị 0, 1, 1
     assert [str(the.value) for the in at.metric] == ["0", "1", "1"]
     assert [tab.label for tab in at.tabs] == [
+        "Tải ảnh/PDF",
+        "Chụp ảnh",
         "Chắc chắn (0)",
         "Cần xem lại (1)",
         "Chưa rõ (1)",
@@ -1703,6 +1733,8 @@ def test_g8_13_the_va_tab_cap_nhat_so_luong_sau_khi_chuyen_nhom(mo_app, monkeypa
     # Thẻ và tab phải cập nhật thành 0, 2, 0
     assert [str(the.value) for the in at.metric] == ["0", "2", "0"]
     assert [tab.label for tab in at.tabs] == [
+        "Tải ảnh/PDF",
+        "Chụp ảnh",
         "Chắc chắn (0)",
         "Cần xem lại (2)",
         "Chưa rõ (0)",
@@ -2142,13 +2174,13 @@ def test_g8_11_tab_can_xem_lai_anh_form_to_vang_va_xac_nhan(mo_app, monkeypatch)
     # Chạy lại để lưu tạm ảnh
     at.run(timeout=30)
     # Bấm nút bắt đầu trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     # Chạy lại để nhận kết quả
     at.run(timeout=30)
     # Không phát sinh lỗi
     assert not at.exception
     # Lấy tab Cần xem lại
-    tab = at.tabs[1]
+    tab = at.tabs[3]
     # Tab có hiển thị ảnh gốc bên trái
     assert len(tab.image) == 1
     # Form bên phải có đủ 8 ô nhập
@@ -2199,7 +2231,7 @@ def test_g8_11_tab_can_xem_lai_anh_form_to_vang_va_xac_nhan(mo_app, monkeypatch)
     # Vẫn chưa được xác nhận
     assert ban_ghi.da_xac_nhan is False
     # Lấy lại tab và ô nhập sau khi form đổi phiên bản
-    tab = at.tabs[1]
+    tab = at.tabs[3]
     # Sửa số CCCD thành 12 chữ số hợp lệ
     o_so_cccd = [o for o in tab.text_input if (o.key or "").endswith("_so_cccd")][0]
     # Đặt số CCCD đúng 12 chữ số
@@ -2230,6 +2262,8 @@ def test_g8_11_tab_can_xem_lai_anh_form_to_vang_va_xac_nhan(mo_app, monkeypatch)
     assert [str(the.value) for the in at.metric] == ["1", "0", "0"]
     # Nhãn tab đổi đúng số
     assert [t.label for t in at.tabs] == [
+        "Tải ảnh/PDF",
+        "Chụp ảnh",
         "Chắc chắn (1)",
         "Cần xem lại (0)",
         "Chưa rõ (0)",
@@ -2271,14 +2305,14 @@ def test_g8_11_apptest_xac_nhan_dung_con_loi_cung_giu_nhom(mo_app, monkeypatch):
     # Chạy lại để lưu tạm
     at.run(timeout=30)
     # Bắt đầu trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     # Nhận kết quả
     at.run(timeout=30)
     # Không lỗi giao diện
     assert not at.exception
     # Bấm Xác nhận đúng khi chưa sửa gì
     nut_xac_nhan = [
-        b for b in at.tabs[1].button if "nut_xac_nhan" in (b.key or "")
+        b for b in at.tabs[3].button if "nut_xac_nhan" in (b.key or "")
     ][0]
     # Thực hiện bấm
     nut_xac_nhan.click()
@@ -2754,13 +2788,13 @@ def test_g8_12_apptest_nhap_tay_tu_tab_chua_ro(mo_app, monkeypatch):
     # Lưu tạm ảnh
     at.run(timeout=30)
     # Bắt đầu trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     # Chạy lại để nhận kết quả
     at.run(timeout=30)
     # Không có lỗi giao diện
     assert not at.exception
     # Lấy tab Chưa rõ
-    tab = at.tabs[2]
+    tab = at.tabs[4]
     # Có hiển thị ảnh gốc
     assert len(tab.image) == 1
     # Lý do không đọc được hiển thị màu vàng
@@ -2793,6 +2827,8 @@ def test_g8_12_apptest_nhap_tay_tu_tab_chua_ro(mo_app, monkeypatch):
     assert [str(the.value) for the in at.metric] == ["0", "1", "0"]
     # Nhãn tab cập nhật đúng
     assert [t.label for t in at.tabs] == [
+        "Tải ảnh/PDF",
+        "Chụp ảnh",
         "Chắc chắn (0)",
         "Cần xem lại (1)",
         "Chưa rõ (0)",
@@ -2860,7 +2896,7 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     # Lưu tạm ảnh cũ
     at.run(timeout=30)
     # Bấm Bắt đầu trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     # Nhận kết quả ban đầu
     at.run(timeout=30)
     # Không lỗi giao diện
@@ -2875,7 +2911,7 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     assert duong_dan_cu.is_file()
     # Bấm nút Thay ảnh khác
     nut_thay = [
-        b for b in at.tabs[2].button if "nut_thay_anh" in (b.key or "")
+        b for b in at.tabs[4].button if "nut_thay_anh" in (b.key or "")
     ][0]
     # Mở khu vực thay ảnh
     nut_thay.click()
@@ -2890,7 +2926,7 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     # Có thêm ô tải ảnh thay thế
     assert len(at.file_uploader) == 2
     # Có nút xác nhận thay ảnh và nút hủy
-    nhan_nut = [b.label for b in at.tabs[2].button]
+    nhan_nut = [b.label for b in at.tabs[4].button]
     # Nút xác nhận thay ảnh có mặt
     assert "Xác nhận thay ảnh" in nhan_nut
     # Nút hủy có mặt
@@ -2900,7 +2936,7 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     # File cũ vẫn còn nguyên
     assert duong_dan_cu.is_file()
     # Bấm Hủy để đóng khu vực thay ảnh
-    nut_huy = [b for b in at.tabs[2].button if "nut_huy_thay" in (b.key or "")][0]
+    nut_huy = [b for b in at.tabs[4].button if "nut_huy_thay" in (b.key or "")][0]
     # Thực hiện hủy
     nut_huy.click()
     # Chạy lại
@@ -2912,8 +2948,8 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     # File cũ vẫn còn và dữ liệu cũ không đổi
     assert duong_dan_cu.is_file()
     # Mở lại khu vực thay ảnh
-    at.tabs[2].button[
-        [b.label for b in at.tabs[2].button].index("Thay ảnh khác")
+    at.tabs[4].button[
+        [b.label for b in at.tabs[4].button].index("Thay ảnh khác")
     ].click()
     # Chạy lại
     at.run(timeout=30)
@@ -2921,7 +2957,7 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     at.file_uploader[1].set_value(("anh_sai.txt", b"khong-phai-anh", "text/plain"))
     # Bấm xác nhận thay ảnh để kiểm tra bị từ chối
     nut_xac_nhan_thay = [
-        b for b in at.tabs[2].button if "nut_xac_nhan_thay" in (b.key or "")
+        b for b in at.tabs[4].button if "nut_xac_nhan_thay" in (b.key or "")
     ][0]
     # Thực hiện xác nhận
     nut_xac_nhan_thay.click()
@@ -2943,7 +2979,7 @@ def test_g8_12_apptest_thay_anh_giu_ma_va_xoa_ca_anh_thay(mo_app, monkeypatch):
     at.file_uploader[1].set_value(("anh_moi.png", ANH_PNG_1X1, "image/png"))
     # Bấm xác nhận thay ảnh
     nut_xac_nhan_thay = [
-        b for b in at.tabs[2].button if "nut_xac_nhan_thay" in (b.key or "")
+        b for b in at.tabs[4].button if "nut_xac_nhan_thay" in (b.key or "")
     ][0]
     # Thực hiện xác nhận thay ảnh
     nut_xac_nhan_thay.click()
@@ -3058,14 +3094,14 @@ def test_g8_14_apptest_mo_dialog_phong_to_anh(mo_app, monkeypatch):
     # Lưu tạm ảnh
     at.run(timeout=30)
     # Bắt đầu trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     # Nhận kết quả
     at.run(timeout=30)
     # Không lỗi giao diện
     assert not at.exception
     # Tab Cần xem lại có nút Phóng to ảnh
     nut_phong_to = [
-        b for b in at.tabs[1].button if b.label == "Phóng to ảnh"
+        b for b in at.tabs[3].button if b.label == "Phóng to ảnh"
     ]
     # Đúng một nút phóng to cho bản ghi
     assert len(nut_phong_to) == 1
@@ -3115,7 +3151,7 @@ def test_g8_14_apptest_mo_dialog_phong_to_anh(mo_app, monkeypatch):
     assert _co_thong_bao(at, "Không tìm thấy ảnh gốc của bản ghi này.")
     # Không còn nút Phóng to ảnh khi ảnh mất
     assert not [
-        b for b in at.tabs[1].button if b.label == "Phóng to ảnh"
+        b for b in at.tabs[3].button if b.label == "Phóng to ảnh"
     ]
 
 
@@ -3156,7 +3192,7 @@ def test_g8_14_apptest_anh_hong_bao_nhe_va_khong_co_nut_phong_to(
     # Lưu tạm file
     at.run(timeout=30)
     # Bắt đầu trích xuất
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     # Nhận kết quả
     at.run(timeout=30)
     # Không sập giao diện dù ảnh hỏng
@@ -3165,7 +3201,7 @@ def test_g8_14_apptest_anh_hong_bao_nhe_va_khong_co_nut_phong_to(
     assert _co_thong_bao(at, "Không hiển thị được ảnh này.")
     # Không có nút phóng to cho ảnh hỏng
     assert not [
-        b for b in at.tabs[1].button if b.label == "Phóng to ảnh"
+        b for b in at.tabs[3].button if b.label == "Phóng to ảnh"
     ]
 
 
@@ -3265,7 +3301,8 @@ def test_g8_15_xoa_tat_ca_xac_nhan_huy_xoa_sach_va_giu_thanh_truot(
     assert [u.value for u in at.file_uploader] == [[]]
     # Giao diện về trạng thái ban đầu, không còn thẻ/tab/cảnh báo xác nhận
     assert len(at.metric) == 0
-    assert len(at.tabs) == 0
+    # G13.02: chỉ còn 2 tab nhập ảnh, không còn tab kết quả
+    assert len(at.tabs) == 2
     assert at.info[0].value == "Chưa chọn ảnh nào."
     assert not any("không thể hoàn tác" in str(w.value) for w in at.warning)
     assert len(_tim_nut_sidebar(at, "Xác nhận xóa tất cả")) == 0
@@ -4110,12 +4147,12 @@ def test_g11_02_apptest_toggle_che_bang_va_form_van_hien_day_du(
     assert cau_hinh_cot[COT_DU_LIEU_BANG["so_cccd"]].get("disabled") is True
     # Form Cần xem lại vẫn hiển thị đầy đủ số CCCD
     o_so_cccd_xem = [
-        o for o in at.tabs[1].text_input if (o.key or "").endswith("_so_cccd")
+        o for o in at.tabs[3].text_input if (o.key or "").endswith("_so_cccd")
     ][0]
     assert o_so_cccd_xem.value == "001090000002"
     # Form Chưa rõ vẫn hiển thị đầy đủ số CCCD
     o_so_cccd_ro = [
-        o for o in at.tabs[2].text_input if o.label == "Số CCCD"
+        o for o in at.tabs[4].text_input if o.label == "Số CCCD"
     ][0]
     assert o_so_cccd_ro.value == "001090000003"
     # Người dùng bỏ chọn toggle để xem đầy đủ số CCCD trên cả bảng
@@ -4132,11 +4169,11 @@ def test_g11_02_apptest_toggle_che_bang_va_form_van_hien_day_du(
     assert cau_hinh_mo[COT_DU_LIEU_BANG["so_cccd"]].get("disabled") is not True
     # Form Cần xem lại và Chưa rõ vẫn giữ số CCCD đầy đủ
     o_so_cccd_xem = [
-        o for o in at.tabs[1].text_input if (o.key or "").endswith("_so_cccd")
+        o for o in at.tabs[3].text_input if (o.key or "").endswith("_so_cccd")
     ][0]
     assert o_so_cccd_xem.value == "001090000002"
     o_so_cccd_ro = [
-        o for o in at.tabs[2].text_input if o.label == "Số CCCD"
+        o for o in at.tabs[4].text_input if o.label == "Số CCCD"
     ][0]
     assert o_so_cccd_ro.value == "001090000003"
     # Bật lại toggle thì bảng quay về trạng thái che
@@ -4168,7 +4205,7 @@ def test_g11_02_apptest_lo_moi_mac_dinh_che_lai(mo_app, monkeypatch):
     at.file_uploader[0].set_value([("anh_mot.jpg", b"noi-dung", "image/jpeg")])
     at.run(timeout=30)
     # Bấm bắt đầu trích xuất rồi chạy lại
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     # Không phát sinh lỗi và bảng đang che mặc định
     assert not at.exception
@@ -4448,7 +4485,7 @@ def test_g13_01_tai_pdf_hien_thi_ten_trang_va_tien_do_theo_trang(
         [("ho_so.pdf", pdf_bytes, "application/pdf")]
     )
     at.run(timeout=30)
-    at.button[0].click()
+    _nut_bat_dau(at).click()
     at.run(timeout=30)
     assert not at.exception
     # Pipeline nhận đủ 2 đường dẫn PNG tạm (mỗi trang một ảnh)
@@ -4461,3 +4498,245 @@ def test_g13_01_tai_pdf_hien_thi_ten_trang_va_tien_do_theo_trang(
     ]
     # Thanh tiến độ báo xử lý xong cả 2 trang
     assert "Đã xử lý 2/2 ảnh" in at.get("progress")[0].proto.text
+
+# ===================== G13.02: tab Chụp ảnh và kiểm tra ảnh chụp =====================
+
+
+# Tạo bytes PNG tổng hợp trong bộ nhớ để giả lập ảnh camera
+def _tao_png_bytes(mau=128, cao=800, rong=1200, nhieu=False):
+    """Trả bytes PNG của ảnh một màu (mờ) hoặc ảnh nhiều cạnh (rõ)."""
+    # Ảnh nhiều cạnh ngẫu nhiên cố định để có độ nét cao
+    if nhieu:
+        # Sinh ảnh ngẫu nhiên 3 kênh
+        anh = np.random.default_rng(42).integers(
+            0, 256, size=(cao, rong, 3), dtype=np.uint8
+        )
+    else:
+        # Ảnh hằng số một màu, độ nét bằng 0
+        anh = np.full((cao, rong, 3), mau, dtype=np.uint8)
+    # Mã hóa thành PNG trong bộ nhớ (không ghi đĩa)
+    ok, mang = cv2.imencode(".png", anh)
+    # Chắc chắn mã hóa được
+    assert ok is True
+    # Trả về bytes PNG
+    return mang.tobytes()
+
+
+# Tìm nút trên vùng chính theo nhãn hiển thị
+def _nut_theo_nhan(at, nhan):
+    """Trả nút đầu tiên có nhãn đúng bằng nhan."""
+    # Lọc danh sách nút theo nhãn
+    ds_nut = [b for b in at.button if b.label == nhan]
+    # Phải tìm thấy ít nhất một nút
+    assert ds_nut, f"Không tìm thấy nút: {nhan}"
+    # Trả nút đầu tiên
+    return ds_nut[0]
+
+
+# Tạo một mục ảnh chụp mờ đang chờ trong session_state (không ghi đĩa)
+def _muc_anh_chup_cho(ma="ma-mo-1", noi_dung=None):
+    """Trả dict mục ảnh chụp mờ đang chờ đúng cấu trúc app.py dùng."""
+    # Dùng ảnh một màu nếu test không truyền ảnh riêng
+    if noi_dung is None:
+        # Ảnh PNG mờ tổng hợp
+        noi_dung = _tao_png_bytes(128)
+    # Trả mục chờ gồm mã, bytes ảnh, cảnh báo và ngưỡng
+    return {
+        "ma": ma,
+        "noi_dung": noi_dung,
+        "canh_bao": ["mo"],
+        "do_net": 0.0,
+        "nguong_do_mo": float(CAU_HINH["nguong_do_mo"]),
+    }
+
+
+# G13.02: giao diện có 2 tab nhập ảnh, camera và hướng dẫn ngắn, không lỗi
+def test_g13_02_giao_dien_co_hai_tab_nhap_anh_va_huong_dan_chup(mo_app):
+    """Mở app không ngoại lệ; có tab Tải ảnh/PDF, tab Chụp ảnh và hướng dẫn."""
+    # Mở ứng dụng lần đầu
+    at = mo_app()
+    # Không phát sinh ngoại lệ
+    assert not at.exception
+    # 2 tab nhập ảnh đứng trước các tab kết quả
+    assert [tab.label for tab in at.tabs] == ["Tải ảnh/PDF", "Chụp ảnh"]
+    # Có đúng 1 widget camera_input (AppTest chỉ tạo được phần tử, không chụp thật)
+    assert len(at.get("camera_input")) == 1
+    # Có hướng dẫn khung chụp ngắn gọn
+    assert _co_thong_bao(at, "Hướng dẫn chụp")
+    # Ghi chú nằm trong các khối caption của giao diện
+    chu_thich = [str(c.value) for c in at.caption]
+    # Có ghi chú camera chỉ chạy trên localhost/HTTPS
+    assert any("localhost hoặc HTTPS" in cau for cau in chu_thich)
+    # Có ghi chú chỉ chụp giấy tờ giả hoặc đã che khi thử nghiệm
+    assert any("giấy tờ giả" in cau for cau in chu_thich)
+    # Chưa có ảnh nào vẫn giữ thông báo cũ
+    assert at.info[0].value == "Chưa chọn ảnh nào."
+
+
+# G13.02: ảnh mờ chỉ giữ trong bộ nhớ, chưa ghi đĩa cho tới khi bấm "Vẫn dùng ảnh này"
+def test_g13_02_anh_chup_mo_cho_trong_bo_nho_va_nut_van_dung(mo_app):
+    """Ảnh mờ chưa lưu đĩa; bấm 'Vẫn dùng ảnh này' mới ghi PNG và giữ cảnh báo mờ."""
+    # Mở ứng dụng
+    at = mo_app()
+    # Đặt sẵn một ảnh chụp mờ đang chờ trong bộ nhớ (giả lập camera vừa chụp)
+    at.session_state["anh_chup_cho"] = [_muc_anh_chup_cho()]
+    # Chạy lại giao diện
+    at.run(timeout=30)
+    # Không có ngoại lệ
+    assert not at.exception
+    # Ảnh mờ chưa được thêm vào danh sách chung
+    assert at.session_state["anh_tam"] == []
+    # Chưa tạo thư mục tạm hay file ảnh nào
+    assert at.session_state["thu_muc_tam"] is None
+    # Có cảnh báo ảnh đang chờ vì chưa đủ rõ
+    assert _co_thong_bao(at, "chưa đủ rõ")
+    # Có nút "Vẫn dùng ảnh này" và "Bỏ ảnh này"
+    _nut_theo_nhan(at, "Vẫn dùng ảnh này")
+    _nut_theo_nhan(at, "Bỏ ảnh này")
+    # Bấm "Vẫn dùng ảnh này" rồi chạy lại
+    _nut_theo_nhan(at, "Vẫn dùng ảnh này").click()
+    at.run(timeout=30)
+    # Không có ngoại lệ
+    assert not at.exception
+    # Ảnh đã được thêm vào danh sách chung với nguồn camera
+    assert len(at.session_state["anh_tam"]) == 1
+    muc_anh = at.session_state["anh_tam"][0]
+    assert muc_anh["nguon"] == "camera"
+    # Ảnh chờ đã được xóa khỏi bộ nhớ
+    assert at.session_state["anh_chup_cho"] == []
+    # File PNG tạm đã được ghi trong thư mục tạm
+    duong_dan_anh = Path(muc_anh["duong_dan_tam"])
+    assert duong_dan_anh.exists()
+    assert duong_dan_anh.suffix == ".png"
+    # Ảnh lưu giữ nguyên pixel mờ nên khi trích xuất vẫn sinh cảnh báo 'mo' (L04)
+    anh_da_luu = doc_anh(str(duong_dan_anh))
+    assert anh_da_luu is not None
+    assert "mo" in danh_gia_anh(anh_da_luu)
+    # Có thông báo ảnh sẽ vào Cần xem lại khi trích xuất
+    assert _co_thong_bao(at, "Cần xem lại")
+    # Danh sách chung hiển thị ảnh chụp kèm nguồn
+    assert _co_thong_bao(at, "ảnh chụp")
+    # Bấm nút xóa từng ảnh trong danh sách chung
+    _nut_theo_nhan(at, "Xóa ảnh này").click()
+    at.run(timeout=30)
+    # Không có ngoại lệ
+    assert not at.exception
+    # Danh sách trống, file tạm và thư mục tạm đã được dọn
+    assert at.session_state["anh_tam"] == []
+    assert not duong_dan_anh.exists()
+    assert at.session_state["thu_muc_tam"] is None
+    # Quay lại thông báo chưa chọn ảnh
+    assert at.info[0].value == "Chưa chọn ảnh nào."
+
+
+# G13.02: nút "Bỏ ảnh này" chỉ xóa ảnh chờ trong bộ nhớ, không tạo file
+def test_g13_02_bo_anh_chup_cho_khong_ghi_dia(mo_app):
+    """Bấm 'Bỏ ảnh này' xóa ảnh chờ khỏi bộ nhớ và không ghi đĩa."""
+    # Mở ứng dụng
+    at = mo_app()
+    # Đặt sẵn ảnh chụp mờ đang chờ
+    at.session_state["anh_chup_cho"] = [_muc_anh_chup_cho()]
+    at.run(timeout=30)
+    # Bấm "Bỏ ảnh này"
+    _nut_theo_nhan(at, "Bỏ ảnh này").click()
+    at.run(timeout=30)
+    # Không có ngoại lệ
+    assert not at.exception
+    # Ảnh chờ bị xóa khỏi bộ nhớ
+    assert at.session_state["anh_chup_cho"] == []
+    # Không có ảnh nào được lưu và chưa tạo thư mục tạm
+    assert at.session_state["anh_tam"] == []
+    assert at.session_state["thu_muc_tam"] is None
+    # Có thông báo ngắn đã bỏ ảnh
+    assert _co_thong_bao(at, "Đã bỏ ảnh chụp đang chờ.")
+
+
+# G13.02: ảnh tải lên và ảnh chụp chung một danh sách, cùng một lô trích xuất
+def test_g13_02_anh_tai_len_va_anh_chup_cung_danh_sach_cung_lo(mo_app, monkeypatch):
+    """Ảnh chụp và ảnh tải lên nằm chung danh sách, cùng gửi vào một lần trích xuất."""
+    # Danh sách đường dẫn mà pipeline giả nhận được
+    cac_duong_dan_nhan = []
+
+    # Pipeline giả ghi lại danh sách đường dẫn rồi trả 3 nhóm rỗng
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Ghi lại đúng danh sách nhận được
+        cac_duong_dan_nhan.extend(danh_sach_duong_dan)
+        # Trả kết quả rỗng đúng cấu trúc
+        return {"chac_chan": [], "can_xem_lai": [], "chua_ro": []}
+
+    # Thay pipeline thật bằng pipeline giả
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng và chấp nhận một ảnh chụp mờ để có ảnh camera
+    at = mo_app()
+    at.session_state["anh_chup_cho"] = [_muc_anh_chup_cho()]
+    at.run(timeout=30)
+    _nut_theo_nhan(at, "Vẫn dùng ảnh này").click()
+    at.run(timeout=30)
+    # Tải thêm một ảnh tải lên thường
+    at.file_uploader[0].set_value(
+        [("anh_tai_len.jpg", b"noi-dung-anh", "image/jpeg")]
+    )
+    at.run(timeout=30)
+    # Không có ngoại lệ
+    assert not at.exception
+    # Danh sách chung có đủ 2 ảnh: ảnh tải lên trước, ảnh chụp sau
+    ds_anh = at.session_state["anh_tam"]
+    assert [muc["nguon"] for muc in ds_anh] == ["tai_len", "camera"]
+    # Cả 2 file tạm nằm trong cùng một thư mục tạm
+    thu_muc_tam = at.session_state["thu_muc_tam"]
+    assert thu_muc_tam is not None
+    assert all(Path(muc["duong_dan_tam"]).parent == Path(thu_muc_tam) for muc in ds_anh)
+    # Bấm bắt đầu trích xuất: pipeline nhận cả 2 đường dẫn trong cùng một lô
+    _nut_bat_dau(at).click()
+    at.run(timeout=30)
+    assert not at.exception
+    assert cac_duong_dan_nhan == [muc["duong_dan_tam"] for muc in ds_anh]
+    # Xóa ô tải lên: chỉ ảnh tải lên bị xóa, ảnh chụp cảm biến vẫn được giữ
+    at.file_uploader[0].clear()
+    at.run(timeout=30)
+    assert not at.exception
+    ds_con_lai = at.session_state["anh_tam"]
+    assert len(ds_con_lai) == 1
+    assert ds_con_lai[0]["nguon"] == "camera"
+    assert Path(ds_con_lai[0]["duong_dan_tam"]).exists()
+    # Kết quả trích xuất cũ bị xóa vì danh sách ảnh đã thay đổi
+    assert at.session_state["ket_qua"] is None
+
+
+# G13.02: xử lý ảnh camera trong session (rõ thì lưu, mờ thì giữ chờ, không ghi đĩa)
+def test_g13_02_xu_ly_anh_chup_trong_bo_nho_va_tren_dia(mo_app):
+    """Gọi trực tiếp _xu_ly_anh_chup qua AppTest nhỏ: mờ giữ bộ nhớ, rõ ghi tạm."""
+    # Bytes ảnh mờ và ảnh rõ tổng hợp
+    png_mo = _tao_png_bytes(128)
+    png_ro = _tao_png_bytes(nhieu=True)
+    # Đoạn script Streamlit nhỏ gọi thẳng hàm xử lý ảnh chụp của app
+    ma_script = f"""
+import streamlit as st
+import app.app as _app
+_ket_qua_mo = _app._xu_ly_anh_chup(bytes.fromhex("{png_mo.hex()}"), "ma-mo")
+st.session_state["ket_qua_mo"] = _ket_qua_mo
+_ket_qua_ro = _app._xu_ly_anh_chup(bytes.fromhex("{png_ro.hex()}"), "ma-ro")
+st.session_state["ket_qua_ro"] = _ket_qua_ro
+"""
+    # Chạy script nhỏ trong AppTest riêng
+    at = AppTest.from_string(ma_script).run(timeout=30)
+    # Không có ngoại lệ
+    assert not at.exception
+    # Ảnh mờ: trả cảnh báo, giữ trong danh sách chờ, chưa thêm vào danh sách chung
+    ket_qua_mo = at.session_state["ket_qua_mo"]
+    assert ket_qua_mo["loai"] == "warning"
+    assert "chờ" not in ket_qua_mo["noi_dung"]
+    assert "mờ" in ket_qua_mo["noi_dung"]
+    # Ảnh rõ: trả thành công và thêm vào danh sách chung
+    ket_qua_ro = at.session_state["ket_qua_ro"]
+    assert ket_qua_ro["loai"] == "success"
+    ds_anh = at.session_state["anh_tam"]
+    assert len(ds_anh) == 1
+    assert ds_anh[0]["nguon"] == "camera"
+    # File ảnh rõ đã được ghi tạm; dọn thư mục tạm sau test
+    duong_dan_ro = Path(ds_anh[0]["duong_dan_tam"])
+    thu_muc_tam = Path(at.session_state["thu_muc_tam"])
+    assert duong_dan_ro.exists()
+    shutil.rmtree(thu_muc_tam, ignore_errors=True)

@@ -2,7 +2,9 @@
 """Đánh giá chất lượng ảnh, chuyển thang xám, resize, tăng tương phản, tìm góc, nắn thẳng và gộp tiền xử lý (G4.01–G4.07).
 
 - do_mo(anh): đo độ nét bằng phương sai Laplacian (càng nhỏ càng mờ).
-- danh_gia_anh(anh): trả danh sách cảnh báo 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
+- danh_gia_anh(anh, cau_hinh=None): trả danh sách cảnh báo 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
+- kiem_tra_anh_chup(anh, cau_hinh=None): hàm thuần kiểm tra ngay ảnh vừa chụp (G13.02),
+  trả độ nét, ngưỡng mờ lấy từ cấu hình, cờ ảnh rõ và danh sách cảnh báo.
 - sang_xam(anh): chuyển ảnh sang thang xám an toàn (ảnh đã xám thì giữ nguyên).
 - doi_kich_thuoc(anh, canh_dai=None): đưa cạnh dài về canh_dai, giữ nguyên tỉ lệ.
 - tang_tuong_phan(anh, gioi_han_cat=None, luoi=None): tăng tương phản cục bộ bằng CLAHE.
@@ -136,18 +138,40 @@ def do_mo(anh):
         return None
 
 
+# G13.02: lấy cấu hình ngưỡng kiểm tra ảnh; thiếu khóa nào thì dùng mặc định CAU_HINH
+def _lay_cau_hinh_kiem_tra(cau_hinh=None):
+    """Trả từ điển cấu hình đủ ngưỡng để đánh giá chất lượng ảnh."""
+    # Không truyền hoặc sai kiểu thì dùng thẳng cấu hình chuẩn trong config.py
+    if not isinstance(cau_hinh, dict):
+        # Trả về chính CAU_HINH (chỉ đọc, không sửa)
+        return CAU_HINH
+    # Tạo bản sao có đủ ngưỡng mặc định trước khi ghi đè
+    cau_hinh_dung = dict(CAU_HINH)
+    # Duyệt từng khóa truyền vào, bỏ qua giá trị None để giữ mặc định
+    for khoa, gia_tri in cau_hinh.items():
+        # Chỉ ghi đè khi có giá trị thực sự
+        if gia_tri is not None:
+            # Ghi giá trị tùy chỉnh vào bản sao cấu hình
+            cau_hinh_dung[khoa] = gia_tri
+    # Trả cấu hình đã gộp
+    return cau_hinh_dung
+
+
 # G4.01: đánh giá ảnh, trả danh sách mã cảnh báo theo đặc tả
-def danh_gia_anh(anh):
+def danh_gia_anh(anh, cau_hinh=None):
     """Trả danh sách cảnh báo chất lượng ảnh (rỗng nếu ảnh ổn hoặc không đánh giá được).
 
     Mã cảnh báo theo docs/CLASSIFICATION_RULES.md: 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
-    Ngưỡng lấy từ CAU_HINH trong config.py.
+    Ngưỡng lấy từ cau_hinh nếu truyền vào, không truyền thì lấy CAU_HINH trong config.py.
     """
     # Danh sách cảnh báo sẽ trả về (mặc định rỗng = ảnh ổn)
     canh_bao = []
 
     # Bọc toàn bộ trong try/except để lỗi bất ngờ không làm sập chương trình
     try:
+        # Chuẩn bị cấu hình ngưỡng đầy đủ (mặc định lấy từ CAU_HINH)
+        cau_hinh_dung = _lay_cau_hinh_kiem_tra(cau_hinh)
+
         # Chuyển ảnh sang xám (ảnh None/không hợp lệ sẽ trả None)
         anh_xam = sang_xam(anh)
 
@@ -156,11 +180,11 @@ def danh_gia_anh(anh):
             # Trả danh sách rỗng, không báo cảnh báo giả
             return []
 
-        # Lấy các ngưỡng đã cấu hình trong config.CAU_HINH
-        nguong_mo = CAU_HINH["nguong_do_mo"]
-        nguong_toi = CAU_HINH["nguong_do_sang_toi"]
-        nguong_sang = CAU_HINH["nguong_do_sang_sang"]
-        nguong_nho = CAU_HINH["canh_nho_toi_thieu"]
+        # Lấy các ngưỡng đã cấu hình (mặc định trong config.py)
+        nguong_mo = cau_hinh_dung["nguong_do_mo"]
+        nguong_toi = cau_hinh_dung["nguong_do_sang_toi"]
+        nguong_sang = cau_hinh_dung["nguong_do_sang_sang"]
+        nguong_nho = cau_hinh_dung["canh_nho_toi_thieu"]
 
         # Đo độ nét bằng phương sai Laplacian trên ảnh xám
         do_net = do_mo(anh_xam)
@@ -199,6 +223,35 @@ def danh_gia_anh(anh):
         cau_hinh_logger().warning("Lỗi khi đánh giá ảnh: %s", type(loi).__name__)
         # Trả danh sách rỗng để không làm sập chương trình
         return []
+
+
+# G13.02: kiểm tra ngay ảnh vừa chụp, hàm thuần không ghi đĩa để test và giao diện dùng chung
+def kiem_tra_anh_chup(anh, cau_hinh=None):
+    """Trả từ điển kết quả kiểm tra ảnh chụp ngay sau khi chụp.
+
+    Gồm các khóa:
+    - 'ro': True nếu đo được độ nét và độ nét >= ngưỡng mờ.
+    - 'do_net': phương sai Laplacian (số càng lớn càng rõ) hoặc None.
+    - 'nguong_do_mo': ngưỡng độ rõ lấy từ cau_hinh hoặc CAU_HINH (không hard-code).
+    - 'canh_bao': danh sách mã 'mo', 'qua_toi', 'qua_sang', 'qua_nho'.
+    """
+    # Chuẩn bị cấu hình ngưỡng (mặc định lấy từ CAU_HINH trong config.py)
+    cau_hinh_dung = _lay_cau_hinh_kiem_tra(cau_hinh)
+    # Đọc ngưỡng độ rõ từ cấu hình thay vì dùng số cố định
+    nguong_do_mo = float(cau_hinh_dung["nguong_do_mo"])
+    # Đo độ nét thực tế của ảnh (None nếu ảnh không hợp lệ)
+    do_net = do_mo(anh)
+    # Lấy đầy đủ cảnh báo chất lượng theo cùng cấu hình
+    canh_bao = danh_gia_anh(anh, cau_hinh=cau_hinh_dung)
+    # Ảnh được coi là rõ khi đo được độ nét và không thấp hơn ngưỡng mờ
+    ro = do_net is not None and do_net >= nguong_do_mo
+    # Trả kết quả gọn để nơi gọi quyết định lưu hay chặn
+    return {
+        "ro": bool(ro),
+        "do_net": do_net,
+        "nguong_do_mo": nguong_do_mo,
+        "canh_bao": canh_bao,
+    }
 
 
 # G4.03: đưa cạnh dài của ảnh về kích thước chuẩn, giữ nguyên tỉ lệ khung hình
