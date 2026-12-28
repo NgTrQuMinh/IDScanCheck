@@ -44,9 +44,12 @@ from core.exporter import (
 # Dùng mẫu LyDo chuẩn của G7 khi cần thêm lý do L10 cho bản ghi
 from core.models import tao_ly_do
 
-# G13.01: ghi ảnh trang PDF ra PNG tạm và chuyển PDF thành ảnh trong bộ nhớ
-from core.image_io import ghi_anh_png
+# G13.01–G13.02: đọc ảnh từ bộ nhớ, ghi ảnh ra PNG tạm và chuyển PDF thành ảnh
+from core.image_io import doc_anh_tu_bytes, ghi_anh_png
 from core.pdf_io import pdf_thanh_anh
+
+# G13.02: hàm thuần kiểm tra độ rõ ảnh chụp ngay sau khi chụp
+from core.preprocess import kiem_tra_anh_chup
 
 # Dùng kiểm tra số CCCD 12 chữ số của G7 để biết nhóm trùng hợp lệ
 from core.validators import kiem_tra_so_cccd
@@ -93,6 +96,17 @@ KHOA_XAC_NHAN_XUAT = "xac_nhan_xuat"
 KHOA_DAU_VAN_TAY_XUAT = "dau_van_tay_xuat"
 # G11.02: khóa lưu tùy chọn che số CCCD trên bảng tổng hợp (mặc định bật)
 KHOA_CHE_SO_CCCD = "che_so_cccd"
+# G13.02: danh sách ảnh chụp mờ đang chờ người dùng quyết định (chỉ giữ trong bộ nhớ)
+KHOA_ANH_CHUP_CHO = "anh_chup_cho"
+# G13.02: danh sách hash ảnh camera đã xử lý để không xử lý lặp lại mỗi lần rerun
+KHOA_DANH_DA_ANH_CHUP = "danh_da_anh_chup"
+# G13.02: thông báo ngắn kết quả lần chụp gần nhất
+KHOA_THONG_BAO_ANH_CHUP = "thong_bao_anh_chup"
+# G13.02: bộ đếm số ảnh chụp đã lưu để đặt tên file riêng
+KHOA_DEM_ANH_CHUP = "dem_anh_chup"
+# G13.02: nhãn nguồn của mục ảnh tạm trong danh sách chung
+NGUON_TAI_LEN = "tai_len"
+NGUON_CAMERA = "camera"
 # Tiền tố đúng của thư mục tạm do ứng dụng tạo trong thư mục tạm hệ thống
 TIEN_TO_THU_MUC_TAM = "idscancheck_"
 # Giữ thư mục tạm cũ tối đa 24 giờ trước khi dọn khi ứng dụng khởi động
@@ -530,6 +544,15 @@ def _tao_css_giao_dien():
     }}
     div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(3)[aria-selected="true"] {{
         border-bottom: 3px solid {mau_chua_ro};
+    }}
+    /* G13.02: 2 tab nhập ảnh giữ màu trung tính, không dùng màu 3 nhóm kết quả */
+    div.st-key-khu_nhap_anh div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(1),
+    div.st-key-khu_nhap_anh div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(2) {{
+        color: #4b5563;
+    }}
+    div.st-key-khu_nhap_anh div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(1)[aria-selected="true"],
+    div.st-key-khu_nhap_anh div[data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type(2)[aria-selected="true"] {{
+        border-bottom: 3px solid #4b5563;
     }}
     /* Ẩn menu mặc định (ba chấm) ở góc trên bên phải */
     #MainMenu {{
@@ -1939,12 +1962,13 @@ def _thuc_hien_thay_anh(
         ):
             # Chỉ thay lần gặp đầu tiên, bỏ mục trùng nếu có
             if not da_thay_muc_anh:
-                # Ghi mục ảnh tạm mới vào cùng vị trí
+                # Ghi mục ảnh tạm mới vào cùng vị trí, giữ nguồn của mục cũ
                 ds_anh_tam_moi.append(
                     {
                         "ten_goc": ten_file,
                         "duong_dan_tam": str(duong_dan_moi),
                         "kich_thuoc": len(noi_dung_moi),
+                        "nguon": _nguon_anh_tam(muc),
                     }
                 )
                 # Đánh dấu đã thay
@@ -1955,12 +1979,13 @@ def _thuc_hien_thay_anh(
         ds_anh_tam_moi.append(muc)
     # Không thấy mục ảnh cũ thì thêm mới vào cuối danh sách
     if not da_thay_muc_anh:
-        # Thêm mục ảnh tạm mới
+        # Thêm mục ảnh tạm mới với nguồn tải lên
         ds_anh_tam_moi.append(
             {
                 "ten_goc": ten_file,
                 "duong_dan_tam": str(duong_dan_moi),
                 "kich_thuoc": len(noi_dung_moi),
+                "nguon": NGUON_TAI_LEN,
             }
         )
     # Xóa file ảnh tạm cũ sau khi đã thay thành công
@@ -3006,17 +3031,348 @@ def _tao_khoa_danh_sach(danh_sach_file):
     )
 
 
-# Xóa trạng thái và thư mục tạm khi người dùng không còn chọn ảnh nào
-def _xoa_trang_thai_tai_anh():
-    # Xóa thư mục tạm cũ (nếu có)
+# G13.02: lấy danh sách mục ảnh tạm hiện có trong phiên (luôn trả về list)
+def _lay_ds_anh_tam():
+    """Trả danh sách mục ảnh tạm đang lưu trong session_state."""
+    # Đọc an toàn, sai kiểu thì coi như danh sách rỗng
+    ds = st.session_state.get(KHOA_ANH_TAM, [])
+    # Chỉ chấp nhận kiểu list
+    return ds if isinstance(ds, list) else []
+
+
+# G13.02: xác định nguồn của một mục ảnh tạm (mục cũ thiếu khóa coi là ảnh tải lên)
+def _nguon_anh_tam(muc):
+    """Trả 'camera' nếu mục ảnh chụp, ngược lại 'tai_len'."""
+    # Chỉ mục có đánh dấu camera mới là ảnh chụp
+    if isinstance(muc, dict) and muc.get("nguon") == NGUON_CAMERA:
+        # Trả nguồn camera
+        return NGUON_CAMERA
+    # Mặc định coi là ảnh tải lên (tương thích mục cũ chưa có khóa nguon)
+    return NGUON_TAI_LEN
+
+
+# G13.02: xóa một file tạm, bỏ qua mọi lỗi để giao diện không sập
+def _xoa_file_tam(duong_dan):
+    """Xóa file tạm nếu có, bỏ qua lỗi đường dẫn/hệ thống."""
+    # Không có đường dẫn thì không làm gì
+    if not duong_dan:
+        # Kết thúc sớm
+        return
+    # Xóa file, bỏ qua lỗi để không ảnh hưởng giao diện
+    try:
+        # Dùng missing_ok để không lỗi khi file đã bị xóa
+        Path(str(duong_dan)).unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
+        # Bỏ qua lỗi xóa file
+        pass
+
+
+# G13.02: dọn thư mục tạm khi không còn ảnh nào giữ lại trong phiên
+def _don_thu_muc_tam_neu_rong():
+    """Xóa thư mục tạm và bỏ tham chiếu nếu danh sách ảnh tạm đang rỗng."""
+    # Còn ảnh thì không dọn thư mục
+    if _lay_ds_anh_tam():
+        # Kết thúc sớm
+        return
+    # Xóa cả thư mục tạm (các file rác còn lại nếu có)
     _xoa_thu_muc(st.session_state.get(KHOA_THU_MUC_TAM))
-    # Đặt lại các khóa về trạng thái rỗng
+    # Bỏ tham chiếu để lần sau tạo thư mục mới
     st.session_state[KHOA_THU_MUC_TAM] = None
-    st.session_state[KHOA_ANH_TAM] = []
+
+
+# G13.02: xóa riêng ảnh tải lên khi ô tải trống, giữ lại ảnh chụp camera
+def _xoa_anh_tai_len_giu_camera():
+    """Xóa các mục ảnh nguồn tải lên và file tạm của chúng; giữ ảnh camera."""
+    # Danh sách ảnh camera cần giữ lại
+    ds_giu = []
+    # Duyệt từng mục ảnh tạm hiện có
+    for muc in _lay_ds_anh_tam():
+        # Ảnh tải lên thì xóa file tạm và bỏ khỏi danh sách
+        if _nguon_anh_tam(muc) == NGUON_TAI_LEN:
+            # Xóa file tạm của ảnh tải lên
+            _xoa_file_tam(muc.get("duong_dan_tam") if isinstance(muc, dict) else None)
+        # Ảnh camera thì giữ nguyên
+        else:
+            # Đưa vào danh sách giữ lại
+            ds_giu.append(muc)
+    # Cập nhật lại danh sách ảnh tạm
+    st.session_state[KHOA_ANH_TAM] = ds_giu
+    # Xóa cảnh báo tải lên cũ và khóa nhận diện danh sách tải lên
     st.session_state[KHOA_CANH_BAO] = []
     st.session_state[KHOA_KHOA_DANH_SACH] = ()
+    # Không còn ảnh nào thì dọn thư mục tạm
+    if not ds_giu:
+        # Xóa thư mục tạm cũ như hành vi trước G13.02
+        _don_thu_muc_tam_neu_rong()
     # Xóa kết quả xử lý cũ để không hiển thị nhầm
     _xoa_ket_qua_xu_ly()
+
+
+# G13.02: ghép câu tiếng Việt thân thiện cho danh sách mã cảnh báo chất lượng ảnh
+def _mo_ta_canh_bao_anh(ds_canh_bao):
+    """Trả danh sách câu thông báo thân thiện, bỏ mã rỗng hoặc trùng."""
+    # Danh sách câu kết quả
+    ds_cau = []
+    # Duyệt từng mã cảnh báo (ví dụ 'mo', 'qua_toi')
+    for ma in ds_canh_bao or []:
+        # Chuẩn hóa mã về chuỗi
+        ma_chuan = str(ma or "").strip()
+        # Bỏ mã rỗng
+        if not ma_chuan:
+            # Sang mã kế tiếp
+            continue
+        # Đổi mã kỹ thuật sang câu hướng dẫn tiếng Việt có sẵn
+        cau = lay_thong_bao_than_thien(ma_chuan)
+        # Chỉ thêm câu mới để tránh trùng lặp
+        if cau and cau not in ds_cau:
+            # Ghi nhận câu thông báo
+            ds_cau.append(cau)
+    # Trả danh sách câu
+    return ds_cau
+
+
+# G13.02: ghi ảnh chụp đã chấp nhận thành PNG tạm và thêm vào danh sách chung
+def _luu_anh_chup_vao_danh_sach(anh):
+    """Ghi ảnh BGR camera thành PNG trong thư mục tạm, trả mục mới hoặc None."""
+    # Bọc lỗi để giao diện không sập khi ghi file
+    try:
+        # Lấy hoặc tạo thư mục tạm của phiên
+        thu_muc = _lay_thu_muc_tam()
+        # Đọc số thứ tự ảnh chụp đã dùng, phòng thủ nếu giá trị hỏng
+        try:
+            # Ép về số nguyên, mặc định 0
+            so_thu_tu = int(st.session_state.get(KHOA_DEM_ANH_CHUP, 0) or 0) + 1
+        except (TypeError, ValueError):
+            # Bắt đầu lại từ 1 nếu giá trị lỗi
+            so_thu_tu = 1
+        # Tìm tên file PNG chưa tồn tại để không ghi đè
+        while True:
+            # Tên file tạm riêng cho ảnh chụp
+            duong_dan = Path(thu_muc) / f"chup_{so_thu_tu:03d}.png"
+            # Nếu chưa tồn tại thì dùng
+            if not duong_dan.exists():
+                # Thoát vòng lặp tìm tên
+                break
+            # Tăng số thứ tự để tránh trùng
+            so_thu_tu += 1
+        # Ghi ảnh PNG ra đĩa; thất bại thì báo None
+        if not ghi_anh_png(duong_dan, anh):
+            # Nếu chưa có ảnh nào khác thì dọn thư mục tạm rỗng
+            _don_thu_muc_tam_neu_rong()
+            # Báo thất bại
+            return None
+        # Lưu lại số thứ tự đã dùng
+        st.session_state[KHOA_DEM_ANH_CHUP] = so_thu_tu
+        # Đọc kích thước file vừa ghi, lỗi thì coi như 0
+        try:
+            # Lấy số byte của PNG
+            kich_thuoc = duong_dan.stat().st_size
+        except OSError:
+            # Dùng giá trị an toàn
+            kich_thuoc = 0
+        # Tạo mục ảnh tạm có đánh dấu nguồn camera
+        muc = {
+            "ten_goc": f"anh_chup_{so_thu_tu}.png",
+            "duong_dan_tam": str(duong_dan),
+            "kich_thuoc": kich_thuoc,
+            "nguon": NGUON_CAMERA,
+        }
+        # Thêm vào cùng danh sách với ảnh tải lên
+        st.session_state[KHOA_ANH_TAM] = _lay_ds_anh_tam() + [muc]
+        # Cập nhật mtime thư mục tạm để không bị dọn nhầm
+        _cham_thu_muc_tam(thu_muc)
+        # Danh sách ảnh đổi thì kết quả trích xuất cũ không còn đúng
+        _xoa_ket_qua_xu_ly()
+        # Trả mục vừa thêm
+        return muc
+    except Exception:
+        # Có lỗi bất ngờ thì báo thất bại an toàn
+        return None
+
+
+# G13.02: xử lý ngay một ảnh camera vừa chụp, trả thông báo ngắn dạng dict
+def _xu_ly_anh_chup(noi_dung_chup, ma_anh=None):
+    """Rõ thì lưu vào danh sách chung; mờ thì giữ chờ trong bộ nhớ (không ghi đĩa)."""
+    # Không có dữ liệu ảnh thì báo chụp lại
+    if not noi_dung_chup:
+        # Trả thông báo cảnh báo ngắn
+        return {
+            "loai": "warning",
+            "noi_dung": "Không nhận được dữ liệu ảnh chụp, hãy chụp lại.",
+        }
+    # Giải mã bytes ảnh thành mảng BGR để kiểm tra
+    anh = doc_anh_tu_bytes(noi_dung_chup)
+    # Ảnh hỏng/không giải mã được thì báo chụp lại, không lưu đĩa
+    if anh is None:
+        # Trả thông báo cảnh báo ngắn
+        return {
+            "loai": "warning",
+            "noi_dung": "Ảnh chụp không đọc được, hãy chụp lại.",
+        }
+    # Gọi hàm thuần kiểm tra độ rõ và các cảnh báo chất lượng khác
+    ket_qua = kiem_tra_anh_chup(anh)
+    # Danh sách mã cảnh báo (gồm 'mo' nếu mờ và tối/chói/nhỏ nếu có)
+    ds_canh_bao = list(ket_qua.get("canh_bao") or [])
+    # Ghép câu cảnh báo cho các lỗi phụ (không gồm 'mo' vì có câu riêng)
+    ds_cau_phu = _mo_ta_canh_bao_anh([ma for ma in ds_canh_bao if ma != "mo"])
+    # Ảnh mờ bị chặn, chỉ giữ trong bộ nhớ để người dùng quyết định
+    if not ket_qua.get("ro"):
+        # Lấy danh sách ảnh chụp mờ đang chờ
+        ds_cho = st.session_state.get(KHOA_ANH_CHUP_CHO, [])
+        # Sai kiểu thì tạo danh sách mới
+        if not isinstance(ds_cho, list):
+            # Danh sách rỗng ban đầu
+            ds_cho = []
+        # Mã nhận diện ảnh chờ (băm nội dung nếu chưa truyền vào)
+        ma_chuan = str(ma_anh or hashlib.sha256(noi_dung_chup).hexdigest())
+        # Không thêm trùng nếu cùng mã đã có trong danh sách chờ
+        if not any(
+            isinstance(muc, dict) and str(muc.get("ma", "")) == ma_chuan
+            for muc in ds_cho
+        ):
+            # Chỉ lưu bytes ảnh trong session_state, tuyệt đối chưa ghi đĩa
+            ds_cho.append(
+                {
+                    "ma": ma_chuan,
+                    "noi_dung": noi_dung_chup,
+                    "canh_bao": ds_canh_bao,
+                    "do_net": ket_qua.get("do_net"),
+                    "nguong_do_mo": ket_qua.get("nguong_do_mo"),
+                }
+            )
+        # Cập nhật danh sách chờ vào phiên
+        st.session_state[KHOA_ANH_CHUP_CHO] = ds_cho
+        # Câu thông báo ngắn cho người dùng
+        noi_dung_tb = (
+            "Ảnh chụp bị mờ nên chưa được thêm vào danh sách. "
+            "Hãy chụp lại hoặc bấm 'Vẫn dùng ảnh này'."
+        )
+        # Ghép thêm cảnh báo phụ (tối/chói/nhỏ) nếu có
+        if ds_cau_phu:
+            # Nối câu hướng dẫn phụ
+            noi_dung_tb += " Lưu ý: " + " ".join(ds_cau_phu)
+        # Trả thông báo cảnh báo
+        return {"loai": "warning", "noi_dung": noi_dung_tb}
+    # Ảnh đủ rõ: ghi PNG tạm và thêm vào danh sách chung
+    muc = _luu_anh_chup_vao_danh_sach(anh)
+    # Ghi file thất bại thì báo chụp lại
+    if muc is None:
+        # Trả thông báo cảnh báo ngắn
+        return {
+            "loai": "warning",
+            "noi_dung": "Không lưu được ảnh chụp, hãy chụp lại.",
+        }
+    # Có cảnh báo phụ (tối/chói/nhỏ) thì chỉ cảnh báo, vẫn nhận ảnh
+    if ds_cau_phu:
+        # Trả thông báo cảnh báo kèm lý do
+        return {
+            "loai": "warning",
+            "noi_dung": "Đã thêm ảnh chụp vào danh sách. Lưu ý: "
+            + " ".join(ds_cau_phu),
+        }
+    # Ảnh rõ và không có cảnh báo nào khác
+    return {"loai": "success", "noi_dung": "Đã thêm ảnh chụp vào danh sách."}
+
+
+# G13.02: chấp nhận ảnh chụp mờ đang chờ, ghi vào danh sách chung kèm cảnh báo
+def _chap_nhan_anh_chup_cho(ma_anh):
+    """Lưu ảnh mờ đang chờ thành PNG tạm; ảnh vẫn giữ cảnh báo để vào Cần xem lại."""
+    # Lấy danh sách ảnh chờ, sai kiểu thì coi như rỗng
+    ds_cho = st.session_state.get(KHOA_ANH_CHUP_CHO, [])
+    # Chuẩn hóa về list
+    if not isinstance(ds_cho, list):
+        # Danh sách rỗng
+        ds_cho = []
+    # Tìm mục cần chấp nhận và giữ các mục còn lại
+    muc_cho = None
+    ds_con_lai = []
+    # Duyệt từng mục chờ
+    for muc in ds_cho:
+        # So khớp mã ảnh chờ
+        if (
+            muc_cho is None
+            and isinstance(muc, dict)
+            and str(muc.get("ma", "")) == str(ma_anh)
+        ):
+            # Ghi nhận mục cần chấp nhận
+            muc_cho = muc
+        else:
+            # Giữ lại mục khác
+            ds_con_lai.append(muc)
+    # Không tìm thấy ảnh chờ thì báo thất bại
+    if muc_cho is None:
+        # Trả None để nơi gọi biết không tìm thấy
+        return None
+    # Giải mã lại bytes ảnh đang chờ để ghi PNG
+    anh = doc_anh_tu_bytes(muc_cho.get("noi_dung"))
+    # Ảnh trong bộ nhớ hỏng thì bỏ khỏi danh sách chờ
+    if anh is None:
+        # Cập nhật danh sách chờ còn lại
+        st.session_state[KHOA_ANH_CHUP_CHO] = ds_con_lai
+        # Trả thông báo cảnh báo
+        return {"loai": "warning", "noi_dung": "Ảnh chụp không đọc được, hãy chụp lại."}
+    # Ghi ảnh vào danh sách chung (pixel gốc vẫn bị kiểm tra mờ khi trích xuất)
+    muc_moi = _luu_anh_chup_vao_danh_sach(anh)
+    # Ghi file thất bại thì giữ nguyên danh sách chờ
+    if muc_moi is None:
+        # Trả thông báo cảnh báo
+        return {"loai": "warning", "noi_dung": "Không lưu được ảnh chụp, hãy chụp lại."}
+    # Đã lưu thành công thì xóa ảnh chờ khỏi bộ nhớ
+    st.session_state[KHOA_ANH_CHUP_CHO] = ds_con_lai
+    # Trả thông báo ngắn: ảnh mờ sẽ vào Cần xem lại khi trích xuất
+    return {
+        "loai": "warning",
+        "noi_dung": (
+            "Đã giữ ảnh chụp mờ vào danh sách. Khi trích xuất, ảnh sẽ được "
+            "đưa vào nhóm Cần xem lại để kiểm tra lại."
+        ),
+    }
+
+
+# G13.02: bỏ một ảnh chụp mờ đang chờ khỏi bộ nhớ
+def _bo_anh_chup_cho(ma_anh):
+    """Xóa ảnh chụp đang chờ theo mã, chỉ xóa trong bộ nhớ."""
+    # Lấy danh sách ảnh chờ
+    ds_cho = st.session_state.get(KHOA_ANH_CHUP_CHO, [])
+    # Sai kiểu thì coi như rỗng
+    if not isinstance(ds_cho, list):
+        # Không có gì để xóa
+        return
+    # Lọc bỏ đúng mục có mã cần xóa
+    st.session_state[KHOA_ANH_CHUP_CHO] = [
+        muc
+        for muc in ds_cho
+        if not (isinstance(muc, dict) and str(muc.get("ma", "")) == str(ma_anh))
+    ]
+
+
+# G13.02: xóa một ảnh trong danh sách chung (cả ảnh tải lên lẫn ảnh chụp)
+def _xoa_mot_anh_tam(vi_tri):
+    """Xóa mục ảnh tạm theo vị trí cùng file tạm; trả True nếu xóa được."""
+    # Lấy danh sách ảnh tạm hiện có
+    ds = _lay_ds_anh_tam()
+    # Vị trí không hợp lệ thì không làm gì
+    if not isinstance(vi_tri, int) or vi_tri < 0 or vi_tri >= len(ds):
+        # Báo không xóa được
+        return False
+    # Lấy mục cần xóa
+    muc = ds[vi_tri]
+    # Xóa file tạm tương ứng
+    if isinstance(muc, dict):
+        # Xóa file ảnh tạm
+        _xoa_file_tam(muc.get("duong_dan_tam"))
+    # Tạo danh sách mới không gồm mục vừa xóa
+    ds_moi = ds[:vi_tri] + ds[vi_tri + 1 :]
+    # Lưu danh sách mới vào phiên
+    st.session_state[KHOA_ANH_TAM] = ds_moi
+    # Không còn ảnh nào thì dọn thư mục tạm
+    if not ds_moi:
+        # Dọn thư mục tạm còn lại
+        _don_thu_muc_tam_neu_rong()
+    # Danh sách ảnh đổi thì kết quả cũ không còn đúng
+    _xoa_ket_qua_xu_ly()
+    # Báo đã xóa thành công
+    return True
 
 
 # Kiểm tra tên file có phải PDF được phép hay không (G13.01)
@@ -3161,12 +3517,13 @@ def _luu_pdf_thanh_anh_tam(tep, thu_muc, thu_tu, ten_file, ds_canh_bao):
         except OSError:
             # Dùng giá trị an toàn
             kich_thuoc = 0
-        # Thêm mục theo đúng cấu trúc ảnh tạm của phiên
+        # Thêm mục theo đúng cấu trúc ảnh tạm của phiên (nguồn tải lên)
         ds_muc.append(
             {
                 "ten_goc": ten_goc_trang,
                 "duong_dan_tam": str(duong_dan_png),
                 "kich_thuoc": kich_thuoc,
+                "nguon": NGUON_TAI_LEN,
             }
         )
     # Trả các mục ảnh tạm của PDF
@@ -3175,15 +3532,33 @@ def _luu_pdf_thanh_anh_tam(tep, thu_muc, thu_tu, ten_file, ds_canh_bao):
 
 # Lưu tạm toàn bộ file người dùng vừa chọn vào thư mục tạm của phiên
 def _luu_anh_tam(danh_sach_file):
-    """Lưu ảnh/PDF đã chọn thành file tạm; PDF được tách thành từng trang PNG (G13.01)."""
-    # Xóa thư mục tạm cũ để không lẫn file của lần chọn trước
-    _xoa_thu_muc(st.session_state.get(KHOA_THU_MUC_TAM))
+    """Lưu ảnh/PDF đã chọn thành file tạm; PDF được tách thành từng trang PNG (G13.01).
+
+    G13.02: giữ lại ảnh chụp camera trong cùng danh sách chung khi đổi file tải lên.
+    """
+    # Lấy danh sách ảnh tạm hiện có và tách riêng ảnh chụp camera cần giữ
+    ds_cu = _lay_ds_anh_tam()
+    ds_camera_giu = [
+        muc for muc in ds_cu if _nguon_anh_tam(muc) == NGUON_CAMERA
+    ]
+    # Còn ảnh camera thì giữ thư mục tạm, chỉ xóa file ảnh tải lên cũ
+    if ds_camera_giu:
+        # Duyệt từng mục cũ để xóa riêng file của ảnh tải lên
+        for muc in ds_cu:
+            # Chỉ xóa mục không phải ảnh camera
+            if _nguon_anh_tam(muc) != NGUON_CAMERA and isinstance(muc, dict):
+                # Xóa file tải lên cũ
+                _xoa_file_tam(muc.get("duong_dan_tam"))
+    # Không có ảnh camera thì giữ cách cũ: xóa cả thư mục tạm cũ
+    else:
+        # Xóa thư mục tạm cũ để không lẫn file của lần chọn trước
+        _xoa_thu_muc(st.session_state.get(KHOA_THU_MUC_TAM))
     # Danh sách file thay đổi thì kết quả xử lý cũ không còn đúng nữa
     _xoa_ket_qua_xu_ly()
     # Danh sách file đã lưu tạm thành công và danh sách cảnh báo
     ds_anh_tam = []
     ds_canh_bao = []
-    # Tạo thư mục tạm mới cho danh sách hiện tại
+    # Tạo/lấy thư mục tạm cho danh sách hiện tại
     thu_muc = _lay_thu_muc_tam()
     # Duyệt từng file kèm số thứ tự để tránh trùng tên
     for thu_tu, tep in enumerate(danh_sach_file, start=1):
@@ -3232,25 +3607,28 @@ def _luu_anh_tam(danh_sach_file):
             ds_canh_bao.append(f"Bỏ qua {ten_file}: không đọc hoặc lưu được file tạm.")
             # Tiếp tục xử lý các file còn lại
             continue
-        # Lưu thông tin file tạm để giai đoạn sau dùng tiếp
+        # Lưu thông tin file tạm để giai đoạn sau dùng tiếp (nguồn tải lên)
         ds_anh_tam.append(
             {
                 "ten_goc": ten_file,
                 "duong_dan_tam": str(duong_dan_tam),
                 "kich_thuoc": len(noi_dung),
+                "nguon": NGUON_TAI_LEN,
             }
         )
-    # G11.01: không file nào hợp lệ thì xóa ngay thư mục tạm rỗng, tránh để lại rác
-    if not ds_anh_tam:
+    # Gộp ảnh tải lên mới (đứng trước) với ảnh chụp camera đang giữ (nếu có)
+    ds_tong = ds_anh_tam + ds_camera_giu
+    # G11.01: không còn ảnh nào thì xóa thư mục tạm rỗng, tránh để lại rác
+    if not ds_tong:
         # Xóa thư mục tạm vừa tạo (chưa có file nào bên trong)
         _xoa_thu_muc(thu_muc)
         # Bỏ tham chiếu để lần chọn ảnh sau tạo thư mục mới
         st.session_state[KHOA_THU_MUC_TAM] = None
     else:
-        # Có ít nhất một file tạm: cập nhật mtime để giữ thư mục này khi dọn dẹp
-        _cham_thu_muc_tam(thu_muc)
+        # Còn ít nhất một ảnh tạm: cập nhật mtime để giữ thư mục này khi dọn dẹp
+        _cham_thu_muc_tam(st.session_state.get(KHOA_THU_MUC_TAM) or thu_muc)
     # Cập nhật kết quả vào phiên làm việc
-    st.session_state[KHOA_ANH_TAM] = ds_anh_tam
+    st.session_state[KHOA_ANH_TAM] = ds_tong
     st.session_state[KHOA_CANH_BAO] = ds_canh_bao
     st.session_state[KHOA_KHOA_DANH_SACH] = _tao_khoa_danh_sach(danh_sach_file)
 
@@ -3386,61 +3764,276 @@ def _chay_giao_dien():
     # Đường kẻ ngăn phần hướng dẫn với khu vực tải ảnh
     st.divider()
 
-    # Ô kéo thả cho phép chọn nhiều ảnh cùng lúc
-    tep_tai_len = st.file_uploader(
-        "Kéo thả hoặc chọn nhiều ảnh CCCD",  # Nhãn hiển thị trên giao diện
-        accept_multiple_files=True,  # Cho phép chọn nhiều file trong một lần
-        key="o_tai_anh_cccd",  # Khóa cố định để Streamlit giữ file qua các lần rerun
-        help=(  # Dòng gợi ý ngắn ngay dưới nhãn ô tải ảnh
-            "Chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF "
-            f"(PDF tối đa {SO_TRANG_PDF_TOI_DA} trang); "
-            f"mỗi file tối đa {DUNG_LUONG_TOI_DA_MB} MB. "
-            "PDF nhiều trang xử lý chậm hơn (khoảng 7–8 giây mỗi trang OCR)."
-        ),
-    )
+    # G13.02: 2 tab nhập ảnh dùng chung một danh sách ảnh tạm của phiên
+    with st.container(key="khu_nhap_anh"):
+        # Tạo 2 tab: tải ảnh/PDF và chụp ảnh bằng camera
+        tab_tai_len, tab_chup_anh = st.tabs(["Tải ảnh/PDF", "Chụp ảnh"])
 
-    # Chuẩn hóa danh sách file đã chọn về dạng list để dễ xử lý
-    if not tep_tai_len:
-        # Không có file nào được chọn
-        danh_sach_file = []
-    elif isinstance(tep_tai_len, (list, tuple)):
-        # Streamlit trả về list khi cho phép chọn nhiều file
-        danh_sach_file = list(tep_tai_len)
-    else:
-        # Phòng thủ nếu chỉ nhận được một file đơn lẻ
-        danh_sach_file = [tep_tai_len]
+        # --- Tab Tải ảnh/PDF ---
+        with tab_tai_len:
+            # Ô kéo thả cho phép chọn nhiều ảnh cùng lúc
+            tep_tai_len = st.file_uploader(
+                "Kéo thả hoặc chọn nhiều ảnh CCCD",  # Nhãn hiển thị trên giao diện
+                accept_multiple_files=True,  # Cho phép chọn nhiều file trong một lần
+                key="o_tai_anh_cccd",  # Khóa cố định để Streamlit giữ file qua các lần rerun
+                help=(  # Dòng gợi ý ngắn ngay dưới nhãn ô tải ảnh
+                    "Chỉ nhận ảnh JPG, JPEG, PNG hoặc PDF "
+                    f"(PDF tối đa {SO_TRANG_PDF_TOI_DA} trang); "
+                    f"mỗi file tối đa {DUNG_LUONG_TOI_DA_MB} MB. "
+                    "PDF nhiều trang xử lý chậm hơn (khoảng 7–8 giây mỗi trang OCR)."
+                ),
+            )
 
-    # Chưa chọn ảnh thì dọn thư mục tạm và báo cho người dùng
-    if not danh_sach_file:
-        # Dọn sạch trạng thái cũ của lần tải trước
-        _xoa_trang_thai_tai_anh()
-        # Hiển thị thông báo chưa có ảnh nào
-        st.info("Chưa chọn ảnh nào.")
-    else:
-        # Tính khóa nhận diện danh sách file hiện tại
-        khoa_moi = _tao_khoa_danh_sach(danh_sach_file)
-        # Chỉ lưu tạm lại khi danh sách file thay đổi
-        if st.session_state.get(KHOA_KHOA_DANH_SACH) != khoa_moi:
-            # Lưu tạm các file mới chọn
-            _luu_anh_tam(danh_sach_file)
-        # Lấy danh sách file đã lưu thành công từ phiên
-        ds_anh_tam = st.session_state.get(KHOA_ANH_TAM, [])
-        # Lấy danh sách cảnh báo từ phiên
-        ds_canh_bao = st.session_state.get(KHOA_CANH_BAO, [])
-        # Hiển thị số ảnh đã chọn và số file xử lý được
-        if ds_canh_bao:
-            # Có file bị bỏ qua: nêu rõ số hợp lệ và số bị bỏ qua
-            st.write(
-                f"Đã chọn {len(danh_sach_file)} ảnh: {len(ds_anh_tam)} ảnh hợp lệ, "
-                f"{len(ds_canh_bao)} ảnh bị bỏ qua."
+            # Chuẩn hóa danh sách file đã chọn về dạng list để dễ xử lý
+            if not tep_tai_len:
+                # Không có file nào được chọn
+                danh_sach_file = []
+            elif isinstance(tep_tai_len, (list, tuple)):
+                # Streamlit trả về list khi cho phép chọn nhiều file
+                danh_sach_file = list(tep_tai_len)
+            else:
+                # Phòng thủ nếu chỉ nhận được một file đơn lẻ
+                danh_sach_file = [tep_tai_len]
+
+            # G13.02: ô tải trống thì chỉ xóa ảnh tải lên cũ, giữ lại ảnh chụp camera
+            if not danh_sach_file:
+                # Chỉ dọn khi trước đó có ảnh tải lên (tránh xóa kết quả của ảnh chụp)
+                if st.session_state.get(KHOA_KHOA_DANH_SACH) != ():
+                    # Xóa riêng ảnh tải lên cũ
+                    _xoa_anh_tai_len_giu_camera()
+                # Lấy danh sách ảnh chung và ảnh chụp đang chờ
+                ds_anh_tam_hien_co = _lay_ds_anh_tam()
+                ds_chup_cho = st.session_state.get(KHOA_ANH_CHUP_CHO, [])
+                # Chưa có ảnh nào cả (kể cả ảnh chụp) thì báo như cũ
+                if not ds_anh_tam_hien_co and not ds_chup_cho:
+                    # Hiển thị thông báo chưa có ảnh nào
+                    st.info("Chưa chọn ảnh nào.")
+            else:
+                # Tính khóa nhận diện danh sách file hiện tại
+                khoa_moi = _tao_khoa_danh_sach(danh_sach_file)
+                # Chỉ lưu tạm lại khi danh sách file thay đổi
+                if st.session_state.get(KHOA_KHOA_DANH_SACH) != khoa_moi:
+                    # Lưu tạm các file mới chọn (giữ nguyên ảnh camera đang có)
+                    _luu_anh_tam(danh_sach_file)
+                # Lấy danh sách ảnh chung và chỉ đếm phần ảnh tải lên cho thông báo
+                ds_anh_tam = _lay_ds_anh_tam()
+                ds_anh_tai_len = [
+                    muc
+                    for muc in ds_anh_tam
+                    if _nguon_anh_tam(muc) == NGUON_TAI_LEN
+                ]
+                # Lấy danh sách cảnh báo từ phiên
+                ds_canh_bao = st.session_state.get(KHOA_CANH_BAO, [])
+                # Hiển thị số ảnh đã chọn và số file xử lý được
+                if ds_canh_bao:
+                    # Có file bị bỏ qua: nêu rõ số hợp lệ và số bị bỏ qua
+                    st.write(
+                        f"Đã chọn {len(danh_sach_file)} ảnh: "
+                        f"{len(ds_anh_tai_len)} ảnh hợp lệ, "
+                        f"{len(ds_canh_bao)} ảnh bị bỏ qua."
+                    )
+                    # Gom cảnh báo thành một khối gạch đầu dòng dễ đọc
+                    st.warning("\n".join(f"- {canh_bao}" for canh_bao in ds_canh_bao))
+                # Tất cả file đều hợp lệ và đã được lưu tạm (PDF tính theo trang)
+                elif ds_anh_tai_len:
+                    # Báo số ảnh tải lên hợp lệ
+                    st.success(
+                        f"Đã chọn {len(ds_anh_tai_len)} ảnh hợp lệ và lưu tạm xong."
+                    )
+
+        # --- Tab Chụp ảnh (G13.02) ---
+        with tab_chup_anh:
+            # Hướng dẫn khung chụp ngắn gọn, dễ hiểu cho người mới
+            st.markdown(
+                "**Hướng dẫn chụp:** đặt giấy tờ nằm gọn trong khung, giữ máy "
+                "song song với mặt giấy tờ, chụp nơi đủ sáng và tránh ánh sáng "
+                "chiếu trực tiếp để không bị chói."
             )
-            # Gom cảnh báo thành một khối gạch đầu dòng dễ đọc
-            st.warning("\n".join(f"- {canh_bao}" for canh_bao in ds_canh_bao))
-        else:
-            # Tất cả file đều hợp lệ và đã được lưu tạm (PDF tính theo trang)
-            st.success(
-                f"Đã chọn {len(ds_anh_tam)} ảnh hợp lệ và lưu tạm xong."
+            # Ghi chú điều kiện chạy camera và lưu ý khi thử nghiệm
+            st.caption(
+                "Camera chỉ hoạt động khi mở ứng dụng qua localhost hoặc HTTPS. "
+                "Chỉ chụp giấy tờ giả hoặc đã che thông tin khi thử nghiệm. "
+                "Ảnh mờ sẽ bị chặn để chụp lại; ảnh bị tối, chói hoặc quá nhỏ chỉ cảnh báo. "
+                "Camera laptop thường kém nét hơn, có thể chụp bằng điện thoại rồi tải lên."
             )
+            # Widget chụp ảnh trả về đối tượng file trong bộ nhớ (hoặc None)
+            anh_chup = st.camera_input(
+                "Chụp ảnh giấy tờ",
+                key="o_chup_anh_cccd",
+                help="Ảnh mờ bị chặn ngay sau khi chụp; có thể chọn 'Vẫn dùng ảnh này' nếu cần.",
+            )
+            # Chưa chụp hoặc người dùng đã xóa ảnh trên widget
+            if anh_chup is None:
+                # Xóa danh sách hash đã xử lý để lần chụp sau được xử lý lại
+                st.session_state[KHOA_DANH_DA_ANH_CHUP] = []
+            else:
+                # Đọc bytes ảnh vừa chụp, lỗi thì coi như rỗng
+                try:
+                    # Streamlit UploadedFile có getvalue()
+                    noi_dung_chup = anh_chup.getvalue()
+                except Exception:
+                    # Không đọc được thì dùng bytes rỗng để báo lỗi thân thiện
+                    noi_dung_chup = b""
+                # Băm nội dung để tránh xử lý lặp lại cùng một ảnh mỗi lần rerun
+                ma_chup = hashlib.sha256(noi_dung_chup).hexdigest()
+                # Lấy danh sách hash đã xử lý trong phiên
+                ds_ma_da_xu_ly = st.session_state.get(KHOA_DANH_DA_ANH_CHUP, [])
+                # Phòng thủ nếu giá trị không phải list
+                if not isinstance(ds_ma_da_xu_ly, list):
+                    # Tạo danh sách mới
+                    ds_ma_da_xu_ly = []
+                # Chỉ xử lý khi đây là ảnh chụp mới
+                if ma_chup not in ds_ma_da_xu_ly:
+                    # Ghi nhận hash đã xử lý
+                    ds_ma_da_xu_ly.append(ma_chup)
+                    # Lưu danh sách hash vào phiên
+                    st.session_state[KHOA_DANH_DA_ANH_CHUP] = ds_ma_da_xu_ly
+                    # Kiểm tra ảnh: rõ thì lưu vào danh sách chung, mờ thì giữ chờ
+                    st.session_state[KHOA_THONG_BAO_ANH_CHUP] = _xu_ly_anh_chup(
+                        noi_dung_chup, ma_chup
+                    )
+            # Hiển thị thông báo ngắn kết quả lần chụp gần nhất (nếu có)
+            thong_bao_chup = st.session_state.get(KHOA_THONG_BAO_ANH_CHUP)
+            # Chỉ hiển thị khi thông báo đúng cấu trúc và có nội dung
+            if isinstance(thong_bao_chup, dict) and thong_bao_chup.get("noi_dung"):
+                # Lấy loại thông báo để chọn đúng màu
+                loai_tb_chup = thong_bao_chup.get("loai")
+                # Đổi nội dung về chuỗi an toàn
+                noi_dung_tb_chup = str(thong_bao_chup.get("noi_dung"))
+                # Hiển thị đúng thành phần Streamlit theo loại
+                if loai_tb_chup == "success":
+                    # Thông báo thành công màu xanh
+                    st.success(noi_dung_tb_chup)
+                elif loai_tb_chup == "warning":
+                    # Thông báo cảnh báo màu vàng
+                    st.warning(noi_dung_tb_chup)
+                elif loai_tb_chup == "error":
+                    # Thông báo lỗi màu đỏ
+                    st.error(noi_dung_tb_chup)
+                else:
+                    # Thông báo thường
+                    st.info(noi_dung_tb_chup)
+            # Hiển thị các ảnh chụp mờ đang chờ (chỉ giữ trong bộ nhớ, chưa ghi đĩa)
+            ds_chup_cho = st.session_state.get(KHOA_ANH_CHUP_CHO, [])
+            # Chỉ duyệt khi dữ liệu đúng kiểu list
+            if isinstance(ds_chup_cho, list):
+                # Duyệt bản sao để an toàn khi bấm nút làm thay đổi state
+                for thu_tu_cho, muc_cho in enumerate(list(ds_chup_cho)):
+                    # Bỏ qua mục sai cấu trúc
+                    if not isinstance(muc_cho, dict):
+                        # Sang mục kế tiếp
+                        continue
+                    # Lấy mã nhận diện ảnh chờ
+                    ma_cho = str(muc_cho.get("ma", ""))
+                    # Tạo khóa widget an toàn và duy nhất
+                    khoa_ma_cho = (
+                        _khoa_an_toan(ma_cho)[:16] or f"cho_{thu_tu_cho}"
+                    )
+                    # Hiển thị ảnh chụp mờ trực tiếp từ bộ nhớ, không cần file trên đĩa
+                    try:
+                        # st.image nhận bytes ảnh
+                        st.image(
+                            muc_cho.get("noi_dung"),
+                            caption="Ảnh chụp đang chờ xử lý (chưa lưu)",
+                            width="content",
+                        )
+                    except Exception:
+                        # Ảnh hỏng trong bộ nhớ thì báo nhẹ, không làm sập app
+                        st.info("Không hiển thị được ảnh chụp đang chờ.")
+                    # Ghép câu cảnh báo chất lượng của ảnh chờ
+                    ds_cau_canh_bao = _mo_ta_canh_bao_anh(
+                        muc_cho.get("canh_bao")
+                    )
+                    # Câu cảnh báo chính: ảnh chờ vì chưa đủ rõ
+                    cau_canh_bao = (
+                        "Ảnh chụp đang chờ vì chưa đủ rõ (chưa lưu vào danh sách)."
+                    )
+                    # Nối thêm câu hướng dẫn nếu có
+                    if ds_cau_canh_bao:
+                        # Ghép các cảnh báo phụ
+                        cau_canh_bao += " " + " ".join(ds_cau_canh_bao)
+                    # Hiển thị cảnh báo màu vàng
+                    st.warning(cau_canh_bao)
+                    # Hàng 2 nút: vẫn dùng ảnh này hoặc bỏ ảnh
+                    cot_dung_anh, cot_bo_anh = st.columns(2)
+                    # Nút "Vẫn dùng ảnh này": lưu ảnh vào danh sách chung
+                    with cot_dung_anh:
+                        # Bấm để chấp nhận ảnh mờ
+                        if st.button(
+                            "Vẫn dùng ảnh này",
+                            key=f"nut_dung_anh_chup_{khoa_ma_cho}",
+                            width="stretch",
+                        ):
+                            # Lưu ảnh chờ vào danh sách chung
+                            ket_qua_dung = _chap_nhan_anh_chup_cho(ma_cho)
+                            # Lưu thông báo ngắn nếu có
+                            if isinstance(ket_qua_dung, dict):
+                                # Ghi thông báo để hiển thị sau rerun
+                                st.session_state[KHOA_THONG_BAO_ANH_CHUP] = ket_qua_dung
+                            # Vẽ lại để danh sách chung cập nhật ngay
+                            st.rerun()
+                    # Nút "Bỏ ảnh này": chỉ xóa khỏi bộ nhớ
+                    with cot_bo_anh:
+                        # Bấm để bỏ ảnh chờ
+                        if st.button(
+                            "Bỏ ảnh này",
+                            key=f"nut_bo_anh_chup_{khoa_ma_cho}",
+                            width="stretch",
+                        ):
+                            # Xóa ảnh chờ khỏi bộ nhớ
+                            _bo_anh_chup_cho(ma_cho)
+                            # Ghi thông báo ngắn
+                            st.session_state[KHOA_THONG_BAO_ANH_CHUP] = {
+                                "loai": "info",
+                                "noi_dung": "Đã bỏ ảnh chụp đang chờ.",
+                            }
+                            # Vẽ lại giao diện
+                            st.rerun()
+
+    # G13.02: danh sách ảnh chung cho cả ảnh tải lên và ảnh chụp
+    ds_anh_tam_chung = _lay_ds_anh_tam()
+    # Chỉ hiển thị khi đã có ít nhất một ảnh
+    if ds_anh_tam_chung:
+        # Tiêu đề danh sách kèm tổng số ảnh
+        st.markdown(f"**Ảnh đã chọn ({len(ds_anh_tam_chung)} ảnh)**")
+        # Duyệt từng ảnh để hiện tên, nguồn và nút xóa riêng
+        for vi_tri_anh, muc_anh in enumerate(list(ds_anh_tam_chung)):
+            # Bỏ qua mục sai cấu trúc
+            if not isinstance(muc_anh, dict):
+                # Sang mục kế tiếp
+                continue
+            # Ghi rõ ảnh này đến từ tải lên hay chụp ảnh
+            nhan_nguon_anh = (
+                "ảnh chụp"
+                if _nguon_anh_tam(muc_anh) == NGUON_CAMERA
+                else "tải lên"
+            )
+            # Lấy tên hiển thị thân thiện
+            ten_hien_thi_anh = str(
+                muc_anh.get("ten_goc")
+                or Path(str(muc_anh.get("duong_dan_tam", ""))).name
+                or "ảnh"
+            )
+            # Chia 2 cột: tên ảnh bên trái, nút xóa bên phải
+            cot_ten_anh, cot_xoa_anh = st.columns([4, 1])
+            # Hiển thị số thứ tự, tên ảnh và nguồn
+            with cot_ten_anh:
+                # Dòng thông tin ảnh
+                st.write(
+                    f"{vi_tri_anh + 1}. {ten_hien_thi_anh} ({nhan_nguon_anh})"
+                )
+            # Nút xóa từng ảnh
+            with cot_xoa_anh:
+                # Bấm để xóa đúng ảnh này khỏi danh sách chung
+                if st.button(
+                    "Xóa ảnh này",
+                    key=f"nut_xoa_anh_{vi_tri_anh}",
+                    width="stretch",
+                ):
+                    # Xóa ảnh và file tạm tương ứng
+                    _xoa_mot_anh_tam(vi_tri_anh)
+                    # Vẽ lại để danh sách và nút trích xuất cập nhật
+                    st.rerun()
 
     # --- G8.06: Nút bắt đầu trích xuất và thanh tiến độ ---
 
