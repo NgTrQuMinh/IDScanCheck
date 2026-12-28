@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Đọc chữ trên ảnh CCCD bằng PaddleOCR tiếng Việt và tách trường (G5.03–G5.06).
+"""Đọc chữ trên ảnh CCCD bằng PaddleOCR tiếng Việt và tách trường (G5, G13.04).
 
-Gồm 4 hàm chính:
+Gồm 5 hàm chính:
 - ocr_anh(anh):
     - Trả về list[dict] các dòng chữ nhận diện được, mỗi dòng có 3 khóa:
       {"text": str, "do_tin_cay": float | None, "toa_do": [[x, y] x 4]}.
@@ -26,6 +26,17 @@ Gồm 4 hàm chính:
     - Trường không tìm thấy để None, tuyệt đối không đoán.
     - Đầu vào None/sai kiểu -> trả None; danh sách hợp lệ nhưng không tách được
       trường nào -> trả BanGhi toàn None (nguon="ocr"), không tạo ly_do.
+- tach_truong_gplx(cac_dong, cau_hinh=None) (G13.04):
+    - Hàm thuần tách 5 trường giấy phép lái xe từ các dòng OCR và trả dict:
+      so_giay_phep, ho_ten, ngay_sinh, hang, ngay_het_han,
+      truong_chua_chac, canh_bao, do_tin_cay_truong.
+    - Bộ nhãn NHAN_GPLX là GIẢ ĐỊNH, chưa đối chiếu mẫu/bố cục GPLX thật;
+      không khẳng định đã xác minh. Sửa nhãn tại hằng số NHAN_GPLX.
+    - Trường không chắc/thiếu/sai dạng/độ tin cậy thấp -> None, ghi tên vào
+      truong_chua_chac và thêm cảnh báo vào canh_bao (để nơi gọi đưa vào
+      Cần xem lại); chưa nối pipeline/UI/phân loại, chưa thêm mã L14.
+    - Không kiểm tra danh sách hạng chính thức và không áp quy tắc chi tiết
+      cho số giấy phép; chỉ kiểm tra dạng chung, không đoán.
 
 Lưu ý quan trọng:
 - Kết quả của preprocess() từng không cải thiện OCR trên ảnh mẫu (G5.02);
@@ -54,6 +65,7 @@ import re
 import statistics
 import sys
 import unicodedata
+from datetime import date
 from pathlib import Path
 
 import cv2
@@ -689,6 +701,69 @@ _TRUONG_NGAY = ("ngay_sinh", "ngay_cap", "ngay_het_han")
 # Các trường có thể xuống dòng (cần gom thêm dòng tiếp theo không có nhãn)
 _TRUONG_NHIEU_DONG = ("que_quan", "noi_thuong_tru")
 
+# G13.04: 5 trường giấy phép lái xe cần tách (thứ tự cố định trong kết quả)
+TRUONG_GPLX = (
+    "so_giay_phep",
+    "ho_ten",
+    "ngay_sinh",
+    "hang",
+    "ngay_het_han",
+)
+
+# BỘ NHÃN GPLX - GIẢ ĐỊNH, CHƯA ĐỐI CHIẾU MẪU/BỐ CỤC GPLX THẬT.
+# Mỗi trường có nhiều mẫu regex trên chuỗi đã bỏ dấu, chữ thường.
+# Khi có mẫu GPLX thật/chính thức, chỉ cần sửa các mẫu trong hằng số này.
+NHAN_GPLX = {
+    # Số giấy phép / số GPLX / No. / License No.
+    "so_giay_phep": (
+        r"\bso\s*/?\s*no\b\.?",
+        r"\bso\s*gplx\b\.?",
+        r"\bso\s*giay\s*phep(?:\s*lai\s*xe)?\b\.?",
+        r"\blicense\s*(?:no\b\.?|number\b)",
+        r"\bno\b\.?",
+        r"\bso\b\.?",
+    ),
+    # Họ tên / họ và tên / Full name
+    "ho_ten": (
+        r"\bho\s*(?:va\s*)?ten\b",
+        r"\bfull\s*name\b",
+        r"\bname\b",
+    ),
+    # Ngày sinh / Date of birth / DOB
+    "ngay_sinh": (
+        r"\bngay\s*sinh\b",
+        r"\bdate\s*of\s*birth\b",
+        r"\bbirth\s*date\b",
+        r"\bdob\b",
+    ),
+    # Hạng / hạng GPLX / Class
+    "hang": (
+        r"\bhang\s*(?:gplx|giay\s*phep)?\b",
+        r"\bclass\b",
+        r"\bcategory\b",
+    ),
+    # Ngày hết hạn / có giá trị đến / Expiry date / Valid until
+    "ngay_het_han": (
+        r"\bngay\s*het\s*han\b",
+        r"\bhet\s*han\b",
+        r"\bco\s*gia\s*tri\s*den\b",
+        r"\bdate\s*of\s*expiry\b",
+        r"\bexpiry\s*date\b",
+        r"\bexpiration\s*date\b",
+        r"\bvalid\s*until\b",
+        r"\bvalid\s*to\b",
+    ),
+}
+
+# Tên tiếng Việt của 5 trường GPLX dùng trong cảnh báo dễ đọc
+NHAN_TIENG_VIET_GPLX = {
+    "so_giay_phep": "Số giấy phép",
+    "ho_ten": "Họ tên",
+    "ngay_sinh": "Ngày sinh",
+    "hang": "Hạng",
+    "ngay_het_han": "Ngày hết hạn",
+}
+
 
 # Hàm bỏ dấu tiếng Việt, đổi Đ -> D, trả chữ thường nhưng GIỮ NGUYÊN ĐỘ DÀI chuỗi
 def _bo_dau_giu_do_dai(chuoi):
@@ -1023,6 +1098,331 @@ def tach_truong_tu_ocr(cac_dong, ten_file=""):
         ban_ghi.do_tin_cay = min(cac_diem_truong)
     # Trả bản ghi; không tạo ly_do (phần phân loại làm ở G7)
     return ban_ghi
+
+
+# G13.04: lấy ngưỡng tin cậy OCR cho GPLX từ tham số cau_hinh hoặc CAU_HINH
+def _lay_nguong_tin_cay_gplx(cau_hinh=None):
+    """Trả ngưỡng tin cậy OCR (0..1); ưu tiên cau_hinh, thiếu thì lấy CAU_HINH."""
+    # Ngưỡng mặc định trong config (không hard-code số trong hàm tách)
+    mac_dinh = CAU_HINH.get("nguong_tin_cay_ocr", NGUONG_TIN_CAY_OCR)
+    # Chỉ dùng cau_hinh khi là dict và có khóa ngưỡng
+    if isinstance(cau_hinh, dict) and "nguong_tin_cay_ocr" in cau_hinh:
+        # Lấy giá trị người gọi truyền vào
+        gia_tri = cau_hinh.get("nguong_tin_cay_ocr")
+    # Không truyền cấu hình thì dùng mặc định của dự án
+    else:
+        # Gán về mặc định
+        gia_tri = mac_dinh
+    # Ngưỡng phải là số thực trong khoảng 0..1
+    if _la_so_thuc(gia_tri) and 0 <= float(gia_tri) <= 1:
+        # Trả ngưỡng hợp lệ
+        return float(gia_tri)
+    # Nếu tham số không hợp lệ thì thử lại mặc định
+    if _la_so_thuc(mac_dinh) and 0 <= float(mac_dinh) <= 1:
+        # Trả mặc định hợp lệ
+        return float(mac_dinh)
+    # Cuối cùng quay về hằng ngưỡng OCR của config.py
+    return float(NGUONG_TIN_CAY_OCR)
+
+
+# G13.04: tìm nhãn GPLX trên chuỗi đã bỏ dấu (ưu tiên lần xuất hiện cuối)
+def _tim_nhan_gplx(chuoi_khong_dau, ten_truong):
+    """Trả match nhãn GPLX gần cuối dòng hoặc None nếu không thấy."""
+    # Match tốt nhất tìm được
+    match_tot_nhat = None
+    # Duyệt các mẫu nhãn của trường trong bộ nhãn GIẢ ĐỊNH NHAN_GPLX
+    for mau in NHAN_GPLX.get(ten_truong, ()):
+        # Tìm mọi lần xuất hiện mẫu trên dòng đã bỏ dấu
+        for match in re.finditer(mau, chuoi_khong_dau):
+            # Chọn match bắt đầu muộn nhất (gần phần giá trị hơn)
+            if match_tot_nhat is None or match.start() > match_tot_nhat.start():
+                # Ghi nhận match tốt hơn
+                match_tot_nhat = match
+    # Trả match tìm được (hoặc None)
+    return match_tot_nhat
+
+
+# G13.04: kiểm tra chuỗi ngày dd/mm/yyyy có tồn tại trên lịch không
+def _ngay_gplx_hop_le(gia_tri):
+    """Trả True nếu gia_tri đúng dd/mm/yyyy và là ngày có thật trên lịch."""
+    # Phải là chuỗi
+    if not isinstance(gia_tri, str):
+        # Sai kiểu thì không hợp lệ
+        return False
+    # Khớp đúng dạng 2 số/2 số/4 số
+    match = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", gia_tri)
+    # Không đúng dạng thì không hợp lệ
+    if match is None:
+        # Trả False
+        return False
+    # Đổi ngày, tháng, năm sang số nguyên
+    ngay, thang, nam = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    # Thử tạo đối tượng date để kiểm tra lịch (năm nhuận, tháng 30/31 ngày...)
+    try:
+        # date sẽ ném ValueError nếu ngày không tồn tại
+        date(nam, thang, ngay)
+    # Ngày không có trên lịch
+    except ValueError:
+        # Không hợp lệ
+        return False
+    # Tạo date thành công thì ngày hợp lệ
+    return True
+
+
+# G13.04: kiểm tra dạng chung của số giấy phép (không áp quy tắc chi tiết)
+def _so_giay_phep_dung_dang_gplx(gia_tri):
+    """Trả True nếu số GPLX chỉ gồm chữ/số và vài dấu phân cách, có ít nhất 1 chữ số."""
+    # Phải là chuỗi không rỗng
+    if not isinstance(gia_tri, str) or not gia_tri.strip():
+        # Rỗng hoặc sai kiểu thì không hợp lệ
+        return False
+    # Chỉ cho phép chữ cái, chữ số, khoảng trắng, chấm, gạch nối, gạch chéo
+    if re.fullmatch(r"[A-Za-z0-9 .\-/]+", gia_tri) is None:
+        # Có ký tự lạ thì không hợp lệ
+        return False
+    # Phải có ít nhất một chữ số (không bịa thêm quy tắc độ dài/tiền tố)
+    return any(ky_tu.isdigit() for ky_tu in gia_tri)
+
+
+# G13.04: kiểm tra dạng chung của họ tên (chữ, khoảng trắng, gạch nối, chấm, nháy)
+def _ho_ten_dung_dang_gplx(gia_tri):
+    """Trả True nếu họ tên chỉ gồm chữ cái và dấu phân cách thông thường, không có số."""
+    # Phải là chuỗi không rỗng
+    if not isinstance(gia_tri, str) or not gia_tri.strip():
+        # Rỗng hoặc sai kiểu thì không hợp lệ
+        return False
+    # Mẫu: các nhóm chữ cái (kể cả tiếng Việt) ngăn bởi khoảng trắng/chấm/nháy/gạch nối
+    mau = r"[^\W\d_]+(?:[ .'\-]+[^\W\d_]+)*\.?"
+    # Khớp toàn bộ chuỗi; có chữ số hoặc ký tự lạ thì None
+    return re.fullmatch(mau, gia_tri) is not None
+
+
+# G13.04: kiểm tra dạng chung của hạng GPLX (chưa đối chiếu danh sách hạng chính thức)
+def _hang_dung_dang_gplx(gia_tri):
+    """Trả True nếu hạng là mã 1-4 ký tự chữ in hoa/số và có ít nhất 1 chữ cái."""
+    # Phải là chuỗi không rỗng
+    if not isinstance(gia_tri, str) or not gia_tri:
+        # Rỗng hoặc sai kiểu thì không hợp lệ
+        return False
+    # Dạng chung: 1-4 ký tự chữ in hoa hoặc số (không tự bịa danh sách hạng)
+    if re.fullmatch(r"[A-Z0-9]{1,4}", gia_tri) is None:
+        # Sai dạng chung thì không hợp lệ
+        return False
+    # Phải có ít nhất một chữ cái để tránh nhận nhầm dãy số
+    return any(ky_tu.isalpha() for ky_tu in gia_tri)
+
+
+# G13.04: chuẩn hóa và kiểm tra dạng chung giá trị một trường GPLX
+def _chuan_hoa_gia_tri_gplx(ten_truong, phan_gia_tri):
+    """Trả giá trị đã chuẩn hóa hoặc None nếu rỗng/sai dạng chung."""
+    # Gộp khoảng trắng liên tiếp thành một khoảng trắng và bỏ hai đầu
+    gia_tri = " ".join(str(phan_gia_tri).split())
+    # Bỏ dấu phân cách thừa còn sót ở đầu giá trị (ví dụ dấu chấm sau nhãn viết tắt)
+    gia_tri = gia_tri.lstrip(" .:;-/")
+    # Không có giá trị thì trả None
+    if not gia_tri:
+        # Thiếu giá trị sau nhãn
+        return None
+    # Hai trường ngày dùng hàm tách ngày sẵn có rồi kiểm tra lịch
+    if ten_truong in ("ngay_sinh", "ngay_het_han"):
+        # Tách ngày về dd/mm/yyyy (hỗ trợ /, -, ., ddmmyyyy)
+        ngay = _tach_ngay(gia_tri)
+        # Không tách được hoặc ngày không có trên lịch thì trả None
+        if ngay is None or not _ngay_gplx_hop_le(ngay):
+            # Giá trị ngày không hợp lệ
+            return None
+        # Trả ngày đã chuẩn hóa
+        return ngay
+    # Số giấy phép: chỉ kiểm tra dạng chung
+    if ten_truong == "so_giay_phep":
+        # Đúng dạng chung thì trả nguyên chuỗi đã gộp khoảng trắng
+        if _so_giay_phep_dung_dang_gplx(gia_tri):
+            # Trả giá trị
+            return gia_tri
+        # Sai dạng chung
+        return None
+    # Họ tên: chỉ kiểm tra dạng chung
+    if ten_truong == "ho_ten":
+        # Đúng dạng chung thì trả nguyên chuỗi (không tự đoán/sửa tên)
+        if _ho_ten_dung_dang_gplx(gia_tri):
+            # Trả giá trị
+            return gia_tri
+        # Sai dạng chung
+        return None
+    # Hạng: đổi chữ hoa rồi kiểm tra dạng chung
+    if ten_truong == "hang":
+        # Chuẩn hóa hạng sang chữ in hoa
+        hang = gia_tri.upper()
+        # Đúng dạng chung thì trả giá trị
+        if _hang_dung_dang_gplx(hang):
+            # Trả hạng đã chuẩn hóa
+            return hang
+        # Sai dạng chung
+        return None
+    # Trường không nằm trong 5 trường GPLX
+    return None
+
+
+# G13.04: hàm thuần tách 5 trường giấy phép lái xe từ các dòng OCR, trả dict
+def tach_truong_gplx(cac_dong, cau_hinh=None):
+    """Tách trường GPLX từ các dòng OCR; trường không chắc để None + truong_chua_chac.
+
+    Kết quả dict luôn đủ khóa: so_giay_phep, ho_ten, ngay_sinh, hang,
+    ngay_het_han, truong_chua_chac, canh_bao, do_tin_cay_truong.
+    Không ném ngoại lệ; chưa nối pipeline/UI/phân loại, không thêm L14.
+    """
+    # Khởi tạo 5 trường GPLX với giá trị None (chưa chắc = None)
+    ket_qua = {ten_truong: None for ten_truong in TRUONG_GPLX}
+    # Danh sách tên trường chưa chắc (nơi gọi dùng để đưa vào Cần xem lại)
+    truong_chua_chac = []
+    # Danh sách cảnh báo tiếng Việt ngắn gọn
+    canh_bao = []
+    # Độ tin cậy của các trường được chấp nhận
+    diem_truong = {}
+    # Lấy ngưỡng tin cậy OCR từ tham số cau_hinh hoặc CAU_HINH
+    nguong = _lay_nguong_tin_cay_gplx(cau_hinh)
+
+    # Danh sách dòng đã chuẩn hóa (chỉ giữ dòng hợp lệ)
+    cac_dong_sach = []
+    # Kiểm tra đầu vào có phải danh sách/tuple không
+    if cac_dong is None or not isinstance(cac_dong, (list, tuple)):
+        # Ghi cảnh báo đầu vào sai kiểu nhưng không ném ngoại lệ
+        canh_bao.append("Đầu vào không phải danh sách dòng OCR")
+    # Duyệt từng phần tử khi đầu vào là danh sách/tuple
+    else:
+        # Xử lý từng dòng
+        for dong in cac_dong:
+            # Bỏ qua phần tử không phải dict
+            if not isinstance(dong, dict):
+                # Sang phần tử tiếp theo
+                continue
+            # Lấy nội dung chữ
+            chu = dong.get("text")
+            # Chỉ nhận chuỗi
+            if not isinstance(chu, str):
+                # Bỏ dòng không có chữ hợp lệ
+                continue
+            # Chuẩn hóa NFC và bỏ khoảng trắng hai đầu
+            chu = unicodedata.normalize("NFC", chu).strip()
+            # Bỏ dòng rỗng
+            if not chu:
+                # Sang dòng tiếp theo
+                continue
+            # Lưu dòng đã chuẩn hóa kèm độ tin cậy an toàn (có thể None)
+            cac_dong_sach.append(
+                {
+                    "text": chu,
+                    "do_tin_cay": _diem_tin_cay_an_toan(dong.get("do_tin_cay")),
+                }
+            )
+
+    # Tách lần lượt từng trường GPLX theo thứ tự cố định
+    for ten_truong in TRUONG_GPLX:
+        # Tên tiếng Việt dùng cho cảnh báo
+        nhan_vn = NHAN_TIENG_VIET_GPLX.get(ten_truong, ten_truong)
+        # Danh sách ứng viên tìm được cho trường này
+        ung_vien = []
+        # Duyệt các dòng OCR đã chuẩn hóa
+        for dong in cac_dong_sach:
+            # Chuỗi gốc của dòng
+            chuoi_goc = dong["text"]
+            # Chuỗi bỏ dấu, chữ thường, cùng độ dài để tìm nhãn
+            chuoi_khong_dau = _bo_dau_giu_do_dai(chuoi_goc)
+            # Tìm nhãn của trường GPLX trên dòng
+            match_nhan = _tim_nhan_gplx(chuoi_khong_dau, ten_truong)
+            # Dòng không có nhãn thì bỏ qua
+            if match_nhan is None:
+                # Xét dòng tiếp theo
+                continue
+            # Lấy phần giá trị sau nhãn (ưu tiên sau dấu hai chấm)
+            phan_gia_tri = _phan_sau_nhan(chuoi_goc, match_nhan)
+            # Chuẩn hóa và kiểm tra dạng chung của giá trị
+            gia_tri = _chuan_hoa_gia_tri_gplx(ten_truong, phan_gia_tri)
+            # Ghi nhận ứng viên kèm độ tin cậy của dòng
+            ung_vien.append({"gia_tri": gia_tri, "diem": dong["do_tin_cay"]})
+
+        # Không tìm thấy dòng nào có nhãn của trường -> để None + chưa chắc
+        if not ung_vien:
+            # Thêm tên trường vào danh sách chưa chắc
+            truong_chua_chac.append(ten_truong)
+            # Thêm cảnh báo thiếu trường
+            canh_bao.append(f"Không tìm thấy {nhan_vn} trên các dòng OCR")
+            # Sang trường tiếp theo
+            continue
+
+        # Có ứng viên có độ tin cậy thiếu hoặc dưới ngưỡng
+        co_diem_thap = any(
+            ung_vien_item["diem"] is None or ung_vien_item["diem"] < nguong
+            for ung_vien_item in ung_vien
+        )
+        # Có ứng viên rỗng hoặc sai dạng chung
+        co_gia_tri_sai = any(ung_vien_item["gia_tri"] is None for ung_vien_item in ung_vien)
+        # Tập giá trị hợp lệ khác nhau tìm được
+        gia_tri_hop_le = {
+            ung_vien_item["gia_tri"]
+            for ung_vien_item in ung_vien
+            if ung_vien_item["gia_tri"] is not None
+        }
+
+        # Có giá trị sai dạng hoặc không có giá trị hợp lệ nào -> để None + cảnh báo
+        if co_gia_tri_sai or not gia_tri_hop_le:
+            # Ghi trường vào danh sách chưa chắc
+            truong_chua_chac.append(ten_truong)
+            # Cảnh báo riêng cho từng loại trường cho dễ hiểu
+            if ten_truong == "hang":
+                # Ghi rõ chưa đối chiếu danh sách hạng chính thức
+                canh_bao.append(
+                    f"{nhan_vn} không đúng dạng chung "
+                    "(chưa đối chiếu danh sách hạng chính thức) nên để trống"
+                )
+            # Ngày sai lịch hoặc không đúng dạng ngày
+            elif ten_truong in ("ngay_sinh", "ngay_het_han"):
+                # Cảnh báo ngày không hợp lệ
+                canh_bao.append(f"{nhan_vn} không phải ngày hợp lệ nên để trống")
+            # Các trường còn lại sai dạng chung
+            else:
+                # Cảnh báo dạng chung
+                canh_bao.append(f"{nhan_vn} không đúng dạng chung nên để trống")
+            # Sang trường tiếp theo
+            continue
+
+        # Độ tin cậy thiếu/thấp -> không chắc, để None
+        if co_diem_thap:
+            # Ghi trường vào danh sách chưa chắc
+            truong_chua_chac.append(ten_truong)
+            # Cảnh báo độ tin cậy dưới ngưỡng
+            canh_bao.append(
+                f"{nhan_vn} có độ tin cậy OCR dưới ngưỡng {nguong:.2f} nên để trống"
+            )
+            # Sang trường tiếp theo
+            continue
+
+        # Có nhiều giá trị hợp lệ khác nhau -> mâu thuẫn, không đoán
+        if len(gia_tri_hop_le) > 1:
+            # Ghi trường vào danh sách chưa chắc
+            truong_chua_chac.append(ten_truong)
+            # Cảnh báo mâu thuẫn
+            canh_bao.append(f"Có nhiều giá trị khác nhau cho {nhan_vn} nên để trống")
+            # Sang trường tiếp theo
+            continue
+
+        # Còn lại đúng một giá trị hợp lệ, mọi dòng đều đủ tin cậy
+        gia_tri = next(iter(gia_tri_hop_le))
+        # Gán giá trị vào kết quả
+        ket_qua[ten_truong] = gia_tri
+        # Độ tin cậy của trường = nhỏ nhất trong các dòng cùng giá trị
+        diem_truong[ten_truong] = float(
+            min(ung_vien_item["diem"] for ung_vien_item in ung_vien)
+        )
+
+    # Lưu danh sách trường chưa chắc
+    ket_qua["truong_chua_chac"] = truong_chua_chac
+    # Lưu danh sách cảnh báo
+    ket_qua["canh_bao"] = canh_bao
+    # Lưu độ tin cậy của các trường được chấp nhận
+    ket_qua["do_tin_cay_truong"] = diem_truong
+    # Trả kết quả dict
+    return ket_qua
 
 
 # Chạy thử khi gọi file trực tiếp bằng dòng lệnh
