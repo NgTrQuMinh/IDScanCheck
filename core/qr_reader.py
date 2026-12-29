@@ -12,6 +12,8 @@
 - Các biến thể thử lại khi ảnh gốc không đọc được (hoặc chỉ ra chuỗi không có '|'):
   phóng to 1.5x, phóng to 2x, làm nét. Các biến thể ảnh xám, CLAHE, xoay 90 độ đã thử
   nhưng không cứu được ảnh nào nên đã bỏ cho gọn (chi tiết ở docs/HUONG_DAN_G3.md).
+- Khi mọi cách trên đều thất bại, thử dự phòng bằng cv2.wechat_qrcode_WeChatQRCode()
+  chạy rỗng (không cần file model, không tải file, không gọi mạng).
 
 - Các hàm tách dữ liệu (G3.05–G3.07):
   - tach_chuoi_qr(chuoi): tách chuỗi QR theo dấu '|' thành dict các trường.
@@ -117,6 +119,77 @@ CAC_BIEN_THE = [
     ("lam_net", _lam_net),            # Làm nét ảnh
 ]
 
+# Tên biến thể ghi log khi đọc QR dự phòng bằng WeChatQRCode (G14.02)
+TEN_BIEN_THE_WECHAT = "wechat"
+
+
+# Hàm đọc QR dự phòng bằng cv2.wechat_qrcode_WeChatQRCode() chạy rỗng
+def _doc_qr_bang_wechat(anh):
+    """Đọc QR bằng WeChatQRCode dự phòng, trả (chuoi_co_pipe, chuoi_du_phong).
+
+    Gọi constructor không tham số nên không cần file model, không tải file và
+    không gọi mạng (OpenCV bỏ qua mô hình CNN khi đường dẫn rỗng, chỉ chạy
+    ZXing có sẵn). Thiếu module hoặc lỗi thì trả (None, None).
+    """
+    # Bọc try/except để lỗi OpenCV/module không làm sập quá trình đọc QR
+    try:
+        # Lấy lớp WeChatQRCode từ cv2; bản OpenCV không có contrib sẽ là None
+        lop_wechat = getattr(cv2, "wechat_qrcode_WeChatQRCode", None)
+        # Không có module thì bỏ qua dự phòng
+        if lop_wechat is None:
+            # Trả thất bại theo đúng quy ước
+            return None, None
+        # Tạo bộ đọc rỗng: không truyền đường dẫn model nào
+        bo_doc = lop_wechat()
+        # Gọi detectAndDecode trên ảnh gốc, trả (danh sách chuỗi, danh sách điểm)
+        ket_qua = bo_doc.detectAndDecode(anh)
+        # Kết quả phải là tuple/list có phần tử chuỗi đầu tiên
+        if not isinstance(ket_qua, (tuple, list)) or len(ket_qua) < 1:
+            # Kết quả lạ coi như không đọc được
+            return None, None
+        # Danh sách chuỗi QR giải mã được
+        cac_chuoi = ket_qua[0]
+        # Không có chuỗi nào thì thất bại
+        if cac_chuoi is None:
+            # Trả thất bại
+            return None, None
+        # Phòng khi OpenCV trả về một chuỗi đơn thay vì danh sách
+        if isinstance(cac_chuoi, str):
+            # Bọc thành list một phần tử để duyệt thống nhất
+            cac_chuoi = [cac_chuoi]
+        # Chuỗi không có '|' giữ làm dự phòng
+        chuoi_du_phong = None
+        # Duyệt từng chuỗi QR tìm được
+        for chuoi in cac_chuoi:
+            # Bỏ qua phần tử không phải chuỗi hoặc rỗng
+            if not isinstance(chuoi, str) or not chuoi:
+                # Xét chuỗi kế tiếp
+                continue
+            # Ưu tiên chuỗi có '|' (định dạng QR CCCD)
+            if KY_TU_PHAN_CACH in chuoi:
+                # Trả ngay chuỗi ưu tiên
+                return chuoi, None
+            # Giữ chuỗi đầu tiên không có '|' làm dự phòng
+            if chuoi_du_phong is None:
+                # Lưu lại
+                chuoi_du_phong = chuoi
+        # Không có chuỗi ưu tiên, trả chuỗi dự phòng (có thể None)
+        return None, chuoi_du_phong
+    # Lỗi bất ngờ khi gọi OpenCV -> ghi log loại lỗi, trả thất bại
+    except Exception as loi:
+        # Bọc try/except phụ để lỗi ghi log không làm sập
+        try:
+            # Chỉ ghi loại lỗi, không ghi nội dung QR
+            cau_hinh_logger().warning(
+                "Lỗi khi đọc QR dự phòng WeChatQRCode: %s", type(loi).__name__
+            )
+        # Ghi log lỗi thì bỏ qua
+        except Exception:
+            # Không làm gì thêm
+            pass
+        # Trả thất bại để pipeline đi tiếp
+        return None, None
+
 
 # Hàm chính: đọc QR từ ảnh, thử thêm các biến thể nếu ảnh gốc chưa ra chuỗi có '|'
 def doc_qr(anh):
@@ -192,6 +265,17 @@ def doc_qr(anh):
         if phuong_an_du_phong is not None:
             # Trả về chuỗi dự phòng không có '|' (kèm tên biến thể đã đọc được)
             return phuong_an_du_phong
+
+        # Chỉ khi các cách cũ thất bại hoàn toàn mới thử WeChatQRCode dự phòng
+        chuoi_wx_co_pipe, chuoi_wx_du_phong = _doc_qr_bang_wechat(anh)
+        # WeChat đọc được chuỗi có '|' thì dùng luôn
+        if chuoi_wx_co_pipe is not None:
+            # Trả chuỗi ưu tiên kèm tên biến thể dự phòng
+            return chuoi_wx_co_pipe, TEN_BIEN_THE_WECHAT
+        # WeChat chỉ ra chuỗi không có '|' thì giữ làm dự phòng
+        if chuoi_wx_du_phong is not None:
+            # Trả chuỗi dự phòng kèm tên biến thể dự phòng
+            return chuoi_wx_du_phong, TEN_BIEN_THE_WECHAT
 
         # Không đọc được chuỗi QR nào ở mọi biến thể
         return None, None

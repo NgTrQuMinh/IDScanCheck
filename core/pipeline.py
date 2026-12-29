@@ -29,6 +29,7 @@ from config import (
     SO_TRANG_PDF_TOI_DA,
 )
 from core.ai_client import chuan_hoa_bang_ai, dat_lai_bo_dem_ai
+from core.card_detector import nan_thang_the, phat_hien_cac_the
 from core.classifier import phat_hien_trung, phan_loai, thu_thap_ly_do
 from core.image_io import doc_anh
 from core.logger import cau_hinh_logger
@@ -417,6 +418,164 @@ def _thu_chuan_hoa_bang_ai(van_ban_ocr: str, ten_file: str) -> Optional[dict]:
     return du_lieu_ai
 
 
+# Tính điểm xếp hạng kết quả OCR của một thẻ để chọn thẻ tốt nhất (không gộp thẻ)
+def _diem_ban_ghi_theo_the(ban_ghi: BanGhi, truong_bat_buoc) -> tuple:
+    """Ưu tiên thẻ nhận ra nhiều trường bắt buộc nhất, rồi nhiều trường CCCD, rồi tin cậy."""
+    # Đếm số trường bắt buộc có dữ liệu
+    so_bat_buoc = sum(
+        1
+        for ten_truong in truong_bat_buoc
+        if _co_gia_tri(getattr(ban_ghi, ten_truong, None))
+    )
+    # Đếm tổng số trường CCCD có dữ liệu để phá hòa
+    so_truong_cccd = sum(
+        1 for ten_truong in TRUONG_CCCD if _co_gia_tri(getattr(ban_ghi, ten_truong, None))
+    )
+    # Cộng độ tin cậy theo trường nếu có để phá hòa tiếp
+    tong_tin_cay = 0.0
+    do_tin_cay_truong = getattr(ban_ghi, "do_tin_cay_truong", None)
+    if isinstance(do_tin_cay_truong, dict):
+        # Chỉ cộng các giá trị số thực/số nguyên hợp lệ
+        for gia_tri in do_tin_cay_truong.values():
+            if isinstance(gia_tri, (int, float)) and not isinstance(gia_tri, bool):
+                # Cộng dồn độ tin cậy
+                tong_tin_cay += float(gia_tri)
+    # Bộ điểm so sánh từ điển được
+    return (so_bat_buoc, so_truong_cccd, tong_tin_cay)
+
+
+# Hướng B: dò từng thẻ rồi OCR từng thẻ, chọn 1 thẻ tốt nhất; lỗi trả None để đường lui
+def _xu_ly_ocr_tung_the(
+    anh,
+    ten_file: str,
+    canh_bao_anh,
+    cau_hinh: Optional[dict],
+):
+    """OCR từng thẻ đã dò được; trả bộ 5 phần tử như _xu_ly_ocr hoặc None để dùng ảnh gốc."""
+    # Bọc bước dò thẻ để lỗi bất ngờ quay về ảnh gốc
+    try:
+        # Danh sách tứ giác thẻ hợp lệ (đã lọc diện tích/tỉ lệ cạnh trong card_detector)
+        cac_tu_the = phat_hien_cac_the(anh, cau_hinh=cau_hinh)
+    # Lỗi bất ngờ khi dò thẻ -> ghi log, dùng đường lui ảnh gốc
+    except Exception as loi:
+        # Ghi log ngắn gọn
+        _ghi_log_loi(ten_file, loi)
+        # Báo không dùng được để quay về ảnh gốc
+        return None
+    # Không dò được thẻ hợp lệ nào -> dùng ảnh gốc như hiện tại
+    if not cac_tu_the:
+        # Đường lui ảnh gốc
+        return None
+    # Danh sách trường bắt buộc và ngưỡng tin cậy theo cấu hình
+    truong_bat_buoc = _lay_gia_tri_cau_hinh(cau_hinh, "truong_bat_buoc")
+    # Ngưỡng tin cậy OCR để tạo cảnh báo L05
+    nguong = _lay_gia_tri_cau_hinh(cau_hinh, "nguong_tin_cay_ocr")
+    # Lưu kết quả tốt nhất: (điểm, BanGhi, ket_qua_ocr, canh_bao_anh, van_ban_ocr)
+    tot_nhat = None
+    # OCR lần lượt từng thẻ đã dò được
+    for tu_the in cac_tu_the:
+        # Nắn thẳng thẻ về khung chữ nhật chuẩn
+        try:
+            # Nắn thẻ theo tỉ lệ chuẩn trong config
+            the = nan_thang_the(anh, tu_the)
+        # Lỗi bất ngờ khi nắn -> bỏ thẻ này
+        except Exception as loi:
+            # Ghi log ngắn gọn
+            _ghi_log_loi(ten_file, loi)
+            # Xét thẻ kế tiếp
+            continue
+        # Nắn thất bại -> bỏ thẻ này
+        if the is None:
+            # Xét thẻ kế tiếp
+            continue
+        # Tiền xử lý thẻ cho OCR: đã nắn thẳng nên tắt nắn lại/đánh giá lại
+        try:
+            # Giữ ảnh thẻ đã xử lý cho OCR
+            anh_the, _canh_bao_pp = preprocess(
+                the, bat_nan_thang=False, bat_danh_gia=False
+            )
+        # Lỗi bất ngờ khi tiền xử lý -> bỏ thẻ này
+        except Exception as loi:
+            # Ghi log ngắn gọn
+            _ghi_log_loi(ten_file, loi)
+            # Xét thẻ kế tiếp
+            continue
+        # Tiền xử lý thất bại -> bỏ thẻ này
+        if anh_the is None:
+            # Xét thẻ kế tiếp
+            continue
+        # Chạy OCR trên thẻ đã tiền xử lý
+        try:
+            # Gọi OCR; trả list dòng, [] nếu không có chữ, None nếu lỗi
+            ket_qua_ocr = ocr_anh(anh_the)
+        # Lỗi bất ngờ khi OCR -> bỏ thẻ này
+        except Exception as loi:
+            # Ghi log ngắn gọn
+            _ghi_log_loi(ten_file, loi)
+            # Xét thẻ kế tiếp
+            continue
+        # OCR lỗi hoặc không có dòng nào -> bỏ thẻ này
+        if not isinstance(ket_qua_ocr, (list, tuple)) or len(ket_qua_ocr) == 0:
+            # Xét thẻ kế tiếp
+            continue
+        # Sắp xếp các đoạn chữ thành dòng
+        try:
+            # Gom đoạn chữ cùng hàng theo chiều dọc
+            cac_dong = sap_xep_dong(ket_qua_ocr)
+        # Lỗi bất ngờ khi sắp xếp -> bỏ thẻ này
+        except Exception as loi:
+            # Ghi log ngắn gọn
+            _ghi_log_loi(ten_file, loi)
+            # Xét thẻ kế tiếp
+            continue
+        # Sắp xếp phải trả danh sách có dòng
+        if not isinstance(cac_dong, (list, tuple)) or len(cac_dong) == 0:
+            # Xét thẻ kế tiếp
+            continue
+        # Ghép văn bản OCR để dùng cho AI nếu bật
+        van_ban_ocr = _ghep_van_ban_ocr(cac_dong)
+        # Không có chữ dùng được -> bỏ thẻ này
+        if not van_ban_ocr.strip():
+            # Xét thẻ kế tiếp
+            continue
+        # Tách trường từ dòng OCR của thẻ
+        try:
+            # Tách theo nhãn + regex
+            ban_ghi = tach_truong_tu_ocr(cac_dong, ten_file)
+        # Lỗi bất ngờ khi tách trường -> bỏ thẻ này
+        except Exception as loi:
+            # Ghi log ngắn gọn
+            _ghi_log_loi(ten_file, loi)
+            # Xét thẻ kế tiếp
+            continue
+        # Kết quả tách phải là BanGhi
+        if not isinstance(ban_ghi, BanGhi):
+            # Xét thẻ kế tiếp
+            continue
+        # Tính điểm xếp hạng thẻ này
+        diem = _diem_ban_ghi_theo_the(ban_ghi, truong_bat_buoc)
+        # Giữ lại thẻ có điểm cao hơn (bằng điểm thì giữ thẻ gặp trước)
+        if tot_nhat is None or diem > tot_nhat[0]:
+            # Lưu bộ kết quả của thẻ tốt nhất hiện tại
+            tot_nhat = (diem, ban_ghi, ket_qua_ocr, canh_bao_anh, van_ban_ocr)
+    # Không thẻ nào OCR ra dữ liệu dùng được -> quay về ảnh gốc như hiện tại
+    if tot_nhat is None:
+        # Đường lui ảnh gốc
+        return None
+    # Lấy lại kết quả của thẻ tốt nhất (chỉ 1 bản ghi, không sinh thêm)
+    _diem, ban_ghi_tot_nhat, ket_qua_ocr_tot_nhat, canh_bao_anh_tot, van_ban_tot = tot_nhat
+    # Gộp cảnh báo ảnh và cảnh báo OCR của thẻ được chọn
+    canh_bao_anh_tot = _gop_canh_bao(canh_bao_anh_tot)
+    # Tạo cảnh báo L05 từ các dòng OCR có độ tin cậy thấp
+    canh_bao_ocr = _gop_canh_bao(
+        lay_canh_bao_ocr(ket_qua_ocr_tot_nhat, nguong=nguong)
+    )
+    # Đảm bảo nguồn dữ liệu đúng quy ước OCR
+    ban_ghi_tot_nhat.nguon = "ocr"
+    # Trả về đúng cấu trúc 5 phần tử như đường ảnh gốc
+    return ban_ghi_tot_nhat, canh_bao_anh_tot, canh_bao_ocr, van_ban_tot, None
+
+
 # Chạy nhánh tiền xử lý + OCR + tách trường theo quy tắc (không gồm bước AI)
 def _xu_ly_ocr(
     anh,
@@ -435,6 +594,12 @@ def _xu_ly_ocr(
     canh_bao_anh = _gop_canh_bao(canh_bao_anh_goc)
     # Danh sách cảnh báo OCR mặc định rỗng
     canh_bao_ocr: list = []
+    # --- Hướng B: thử dò từng thẻ rồi OCR từng thẻ trước ---
+    ket_qua_the = _xu_ly_ocr_tung_the(anh, ten_file, canh_bao_anh, cau_hinh)
+    # Có kết quả từ thẻ thì dùng luôn (chỉ 1 bản ghi tốt nhất)
+    if ket_qua_the is not None:
+        # Trả kết quả OCR từ thẻ đã chọn
+        return ket_qua_the
     # --- Bước 1: tiền xử lý ảnh ---
     try:
         # Gọi preprocess: trả ảnh mới cho OCR và cảnh báo chất lượng (không sửa ảnh gốc)

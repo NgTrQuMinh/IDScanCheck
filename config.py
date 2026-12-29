@@ -82,6 +82,9 @@ CAU_HINH = {
     "canny_nguong_cao": 150,
     # G4.05: khung phải chiếm ít nhất tỉ lệ này của diện tích ảnh mới coi là thẻ
     "ti_le_dien_tich_the": 0.10,
+    # G14.01: vùng cắt thẻ cho OCR theo từng thẻ phải chiếm ít nhất tỉ lệ này
+    # của diện tích ảnh; nhỏ hơn thì bỏ qua và dùng ảnh gốc như hiện tại
+    "ti_le_dien_tich_the_ocr_toi_thieu": 0.04,
     # G4.05: sai lệch tối đa khi xấp xỉ đa giác (tỉ lệ theo chu vi contour)
     "sai_lech_da_giac": 0.02,
     # G4.05: thẻ CCCD có tỉ lệ cạnh dài / cạnh ngắn ~ 85,6 / 54 = 1,585
