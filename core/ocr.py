@@ -693,7 +693,22 @@ _MAU_DUNG_GOM = (
     r"\bcan\s*cuoc\b",
     r"\bquoc\s*tich\b",
     r"\bnationality\b",
+    # Tiêu đề mặt sau/mặt trước khi ảnh gồm cả hai mặt thẻ
+    r"\bmat\s*sau\b",
+    r"\bmat\s*truoc\b",
+    # Nhãn khác trên mặt sau thẻ, không thuộc địa chỉ
+    r"\bdac\s*diem\s*nhan\s*dang\b",
 )
+
+# Các mẫu nhãn được ưu tiên khi một trường có nhiều cách viết trên thẻ
+_MAU_NHAN_UU_TIEN = {
+    # Ưu tiên "Có giá trị đến / Date of expiry" hơn "Ngày hết hạn"
+    "ngay_het_han": (
+        r"\bco\s*gia\s*tri\s*den\b",
+        r"\bco\s*gia\s*tr[a-z]*\s*d[a-z]*n\b",
+        r"\bdate\s*of\s*expiry\b",
+    ),
+}
 
 # Các trường có giá trị là ngày (cần tách bằng regex ngày)
 _TRUONG_NGAY = ("ngay_sinh", "ngay_cap", "ngay_het_han")
@@ -807,6 +822,27 @@ def _tim_nhan(chuoi_khong_dau, ten_truong):
     return match_tot_nhat
 
 
+# Hàm tìm nhãn ưu tiên của trường (ví dụ "Có giá trị đến / Date of expiry")
+def _tim_nhan_uu_tien(chuoi_khong_dau, ten_truong):
+    """Trả match nhãn ưu tiên gần cuối dòng; không có thì dùng _tim_nhan."""
+    # Match tốt nhất trong nhóm mẫu ưu tiên
+    match_tot_nhat = None
+    # Duyệt các mẫu ưu tiên của trường
+    for mau in _MAU_NHAN_UU_TIEN.get(ten_truong, ()):
+        # Tìm mọi lần xuất hiện mẫu trên dòng đã bỏ dấu
+        for match in re.finditer(mau, chuoi_khong_dau):
+            # Ưu tiên lần xuất hiện gần cuối dòng (gần giá trị hơn)
+            if match_tot_nhat is None or match.start() > match_tot_nhat.start():
+                # Ghi nhận match tốt hơn
+                match_tot_nhat = match
+    # Có nhãn ưu tiên thì trả ngay
+    if match_tot_nhat is not None:
+        # Trả match ưu tiên
+        return match_tot_nhat
+    # Không có nhãn ưu tiên thì dùng cách tìm nhãn thông thường
+    return _tim_nhan(chuoi_khong_dau, ten_truong)
+
+
 # Hàm lấy phần giá trị sau nhãn trên cùng dòng (từ sau dấu hai chấm nếu có)
 def _phan_sau_nhan(chuoi_goc, match_nhan):
     """Trả phần chuỗi sau nhãn (ưu tiên sau dấu ':'); không sửa chuỗi gốc."""
@@ -847,6 +883,165 @@ def _tach_ngay(chuoi):
         return f"{match.group(1)}/{match.group(2)}/{match.group(3)}"
     # Không tìm thấy ngày hợp lệ theo mẫu nào
     return None
+
+
+# Mẫu ngày đứng ngay đầu chuỗi (dùng để bỏ tiền tố ngày bị dính vào địa chỉ)
+_RE_NGAY_DAU = re.compile(
+    r"^\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})(?!\d)"
+)
+# Mẫu ngày 8 chữ số liền đứng ngay đầu chuỗi
+_RE_NGAY_LIEN_DAU = re.compile(r"^\s*(\d{2})(\d{2})(\d{4})(?!\d)")
+
+
+# Hàm tách ngày nếu chuỗi BẮT ĐẦU bằng ngày (không tìm ở giữa chuỗi)
+def _tach_ngay_dau(chuoi):
+    """Trả ngày dd/mm/yyyy nếu chuỗi bắt đầu bằng ngày; không có trả None."""
+    # Ưu tiên dạng có phân cách /, -, .
+    match = _RE_NGAY_DAU.match(chuoi)
+    # Có dạng có phân cách
+    if match:
+        # Lấy ngày, tháng, năm
+        ngay, thang, nam = match.groups()
+        # Trả ngày chuẩn hóa 2 chữ số ngày/tháng
+        return f"{int(ngay):02d}/{int(thang):02d}/{nam}"
+    # Thử dạng 8 chữ số liền ddmmyyyy
+    match = _RE_NGAY_LIEN_DAU.match(chuoi)
+    # Có dạng liền
+    if match:
+        # Trả ngày chuẩn hóa
+        return f"{match.group(1)}/{match.group(2)}/{match.group(3)}"
+    # Không có ngày ở đầu chuỗi
+    return None
+
+
+# Hàm bỏ tiền tố ngày nếu chuỗi bắt đầu bằng ngày (kèm dấu phân cách thừa)
+def _bo_tien_to_ngay(chuoi):
+    """Bỏ cụm ngày dính ở đầu chuỗi; không có thì trả lại chuỗi đã bỏ khoảng trắng."""
+    # Tìm ngày ở đầu chuỗi
+    match = _RE_NGAY_DAU.match(chuoi) or _RE_NGAY_LIEN_DAU.match(chuoi)
+    # Không có tiền tố ngày thì giữ nguyên nội dung
+    if match is None:
+        # Trả chuỗi đã bỏ khoảng trắng hai đầu
+        return chuoi.strip()
+    # Cắt phần sau ngày và bỏ dấu phân cách/khoảng trắng còn sót
+    return chuoi[match.end() :].lstrip(" \t.,;:/-")
+
+
+# Hàm lấy phần sau một vị trí, ưu tiên sau dấu hai chấm trong khoảng cho trước
+def _khoang_sau_nhan(chuoi_goc, vi_tri_bat_dau, vi_tri_ket_thuc=None):
+    """Trả phần sau nhãn trong khoảng [bat_dau, ket_thuc), ưu tiên sau dấu ':'."""
+    # Không có giới hạn cuối thì lấy đến hết dòng
+    if vi_tri_ket_thuc is None:
+        # Lấy hết phần còn lại
+        vi_tri_ket_thuc = len(chuoi_goc)
+    # Đoạn nằm sau nhãn trong khoảng cho phép
+    doan = chuoi_goc[vi_tri_bat_dau:vi_tri_ket_thuc]
+    # Tìm dấu hai chấm trong đoạn
+    vi_tri_hai_cham = doan.find(":")
+    # Có dấu hai chấm thì giá trị bắt đầu sau nó
+    if vi_tri_hai_cham != -1:
+        # Cắt phần sau dấu hai chấm
+        doan = doan[vi_tri_hai_cham + 1 :]
+    # Bỏ khoảng trắng và dấu phân cách thừa ở hai đầu
+    return doan.strip(" \t:;/-")
+
+
+# Hàm tìm vị trí sớm nhất của nhãn trường khác sau một vị trí
+def _vi_tri_nhan_khac(chuoi_khong_dau, ten_truong, bat_dau):
+    """Trả vị trí bắt đầu sớm nhất của nhãn trường khác sau bat_dau, hoặc None."""
+    # Vị trí nhãn khác sớm nhất tìm được
+    vi_tri_som_nhat = None
+    # Duyệt nhãn của tất cả các trường
+    for truong_khac in _MAU_NHAN:
+        # Bỏ qua nhãn của chính trường đang tách
+        if truong_khac == ten_truong:
+            # Sang trường khác
+            continue
+        # Duyệt các mẫu nhãn của trường khác
+        for mau in _MAU_NHAN[truong_khac]:
+            # Tìm mọi lần xuất hiện trên dòng
+            for match in re.finditer(mau, chuoi_khong_dau):
+                # Bỏ qua nhãn nằm trước vị trí bắt đầu
+                if match.start() < bat_dau:
+                    # Xét match tiếp theo
+                    continue
+                # Cập nhật vị trí sớm nhất
+                if vi_tri_som_nhat is None or match.start() < vi_tri_som_nhat:
+                    # Ghi nhận vị trí
+                    vi_tri_som_nhat = match.start()
+    # Trả vị trí tìm được (hoặc None)
+    return vi_tri_som_nhat
+
+
+# Hàm lấy phần giá trị trên dòng nhãn của trường nhiều dòng, không lấn nhãn khác
+def _phan_gia_tri_nhieu_dong(
+    chuoi_goc, chuoi_khong_dau, ten_truong, match_nhan, bo_tien_to=True
+):
+    """Trả phần giá trị sau nhãn trên dòng; cắt trước nhãn khác và bỏ tiền tố ngày."""
+    # Vị trí nhãn trường khác nếu có sau nhãn hiện tại
+    vi_tri_ket_thuc = _vi_tri_nhan_khac(chuoi_khong_dau, ten_truong, match_nhan.end())
+    # Giới hạn cuối của phần giá trị trên dòng
+    gioi_han = len(chuoi_goc) if vi_tri_ket_thuc is None else vi_tri_ket_thuc
+    # Tìm dấu hai chấm trước nhãn khác
+    vi_tri_hai_cham = chuoi_goc.find(":", match_nhan.end(), gioi_han)
+    # Có dấu hai chấm trước nhãn khác thì lấy phần sau nó, cắt tại nhãn khác
+    if vi_tri_hai_cham != -1:
+        # Phần giá trị của trường trên dòng này
+        phan = chuoi_goc[vi_tri_hai_cham + 1 : gioi_han]
+    # Không có dấu hai chấm trước nhãn khác
+    else:
+        # Có thể hai nhãn đứng chung trước một dấu hai chấm (giá trị dùng chung)
+        vi_tri_hai_cham_sau = chuoi_goc.find(":", match_nhan.end())
+        # Có dấu hai chấm sau nhãn khác thì giá trị chung bắt đầu sau nó
+        if vi_tri_hai_cham_sau != -1:
+            # Lấy phần sau dấu hai chấm đến hết dòng
+            phan = chuoi_goc[vi_tri_hai_cham_sau + 1 :]
+        # Không có dấu hai chấm nào thì lấy phần sau nhãn đến trước nhãn khác
+        else:
+            # Phần sau nhãn trong giới hạn
+            phan = chuoi_goc[match_nhan.end() : gioi_han]
+    # Bỏ khoảng trắng và dấu phân cách thừa
+    phan = phan.strip(" \t:;/-")
+    # Bỏ tiền tố ngày bị dính vào đầu giá trị nếu cần
+    if bo_tien_to:
+        # Bỏ ngày ở đầu và dấu phân cách theo sau
+        phan = _bo_tien_to_ngay(phan)
+    # Trả phần giá trị
+    return phan
+
+
+# Hàm kiểm tra dòng chỉ chứa một ngày (dùng để dừng gom địa chỉ)
+def _la_dong_chi_ngay(chuoi_khong_dau):
+    """Trả True nếu cả dòng (bỏ khoảng trắng/dấu câu) chỉ là một ngày."""
+    # Bỏ khoảng trắng và dấu câu ở hai đầu
+    sach = chuoi_khong_dau.strip().strip(".,;:- ")
+    # Dòng rỗng thì không phải dòng ngày
+    if not sach:
+        # Trả False
+        return False
+    # Bỏ ngày ở đầu; còn lại rỗng nghĩa là cả dòng chỉ có ngày
+    return _bo_tien_to_ngay(sach) == ""
+
+
+# Hàm kiểm tra dòng giống MRZ (nhiều dấu '<' hoặc chuỗi chữ-số dài liền)
+def _la_dong_giong_mrz(chuoi_khong_dau):
+    """Trả True nếu dòng giống MRZ để dừng gom địa chỉ."""
+    # Nhiều dấu '<' là dấu hiệu MRZ
+    if chuoi_khong_dau.count("<") >= 2:
+        # Dừng gom
+        return True
+    # Chuỗi chữ-số dài liền không khoảng trắng cũng thường là MRZ
+    for match in re.finditer(r"[a-z0-9]{16,}", chuoi_khong_dau):
+        # Chuỗi ứng viên
+        token = match.group(0)
+        # Cần có cả chữ và số để tránh nhầm từ/địa chỉ dài thuần chữ
+        if any(ky_tu.isalpha() for ky_tu in token) and any(
+            ky_tu.isdigit() for ky_tu in token
+        ):
+            # Dừng gom
+            return True
+    # Không giống MRZ
+    return False
 
 
 # Hàm tách giới tính Nam/Nữ từ phần giá trị sau nhãn (so khớp không dấu)
@@ -923,6 +1118,14 @@ def _la_dong_dung_gom(chuoi_khong_dau):
         # Nếu khớp thì dừng gom
         if re.search(mau, chuoi_khong_dau):
             return True
+    # Dừng nếu dòng giống MRZ (nhiều dấu '<' hoặc chuỗi chữ-số dài liền)
+    if _la_dong_giong_mrz(chuoi_khong_dau):
+        # Dừng gom
+        return True
+    # Dừng nếu dòng chỉ chứa một ngày (ngày bị tách dòng riêng)
+    if _la_dong_chi_ngay(chuoi_khong_dau):
+        # Dừng gom
+        return True
     # Dừng nếu dòng chứa nhãn của bất kỳ trường nào
     for ten_truong in _MAU_NHAN:
         # Có nhãn nào trên dòng không
@@ -930,6 +1133,31 @@ def _la_dong_dung_gom(chuoi_khong_dau):
             return True
     # Không phải dòng cần dừng
     return False
+
+
+# Hàm lấy ngày dính ở đầu giá trị của trường nhiều dòng trên cùng dòng (cho ngày hết hạn)
+def _tim_ngay_dau_gia_tri_khac(chuoi_goc, chuoi_khong_dau):
+    """Trả ngày nếu vùng giá trị của trường nhiều dòng khác bắt đầu bằng ngày."""
+    # Duyệt các trường nhiều dòng có thể bị dính ngày hết hạn
+    for truong_khac in _TRUONG_NHIEU_DONG:
+        # Tìm nhãn của trường khác trên dòng
+        match_khac = _tim_nhan(chuoi_khong_dau, truong_khac)
+        # Không có nhãn thì xét trường khác
+        if match_khac is None:
+            # Sang trường tiếp theo
+            continue
+        # Lấy phần giá trị gốc (chưa bỏ tiền tố ngày) của trường khác
+        phan_khac = _phan_gia_tri_nhieu_dong(
+            chuoi_goc, chuoi_khong_dau, truong_khac, match_khac, bo_tien_to=False
+        )
+        # Kiểm tra ngày ở ngay đầu phần giá trị
+        ngay = _tach_ngay_dau(phan_khac)
+        # Có ngày ở đầu thì trả về
+        if ngay is not None:
+            # Trả ngày tìm được
+            return ngay
+    # Không tìm thấy ngày ở đầu giá trị trường khác
+    return None
 
 
 # Hàm tách một trường theo nhãn (dùng chung cho các trường trừ so_cccd)
@@ -941,8 +1169,8 @@ def _tach_truong_theo_nhan(cac_dong, ten_truong):
         chuoi_goc = dong["text"]
         # Chuỗi bỏ dấu cùng độ dài để tìm nhãn
         chuoi_khong_dau = _bo_dau_giu_do_dai(chuoi_goc)
-        # Tìm nhãn của trường trên dòng này
-        match_nhan = _tim_nhan(chuoi_khong_dau, ten_truong)
+        # Tìm nhãn của trường trên dòng này (ưu tiên nhãn chuẩn như "Có giá trị đến")
+        match_nhan = _tim_nhan_uu_tien(chuoi_khong_dau, ten_truong)
         # Không có nhãn thì xét dòng tiếp theo
         if match_nhan is None:
             continue
@@ -951,7 +1179,36 @@ def _tach_truong_theo_nhan(cac_dong, ten_truong):
 
         # Các trường ngày: tách bằng regex ngày
         if ten_truong in _TRUONG_NGAY:
-            # Tìm ngày trong phần giá trị sau nhãn
+            # Ngày hết hạn: ưu tiên vùng sau nhãn "Có giá trị đến / Date of expiry"
+            if ten_truong == "ngay_het_han":
+                # Cắt vùng giá trị tại nhãn trường khác nếu có trên cùng dòng
+                vi_tri_ket_thuc = _vi_tri_nhan_khac(
+                    chuoi_khong_dau, ten_truong, match_nhan.end()
+                )
+                # Tìm ngày trong vùng ưu tiên sau nhãn
+                phan_uu_tien = _khoang_sau_nhan(
+                    chuoi_goc, match_nhan.end(), vi_tri_ket_thuc
+                )
+                # Tách ngày trong vùng ưu tiên
+                gia_tri = _tach_ngay(phan_uu_tien)
+                # Không thấy thì thử toàn bộ phần sau nhãn trên dòng
+                if gia_tri is None:
+                    # Phần còn lại sau nhãn đến hết dòng
+                    phan_con_lai = _khoang_sau_nhan(chuoi_goc, match_nhan.end())
+                    # Tách ngày trong phần còn lại
+                    gia_tri = _tach_ngay(phan_con_lai)
+                # Dòng có cả nhãn địa chỉ và nhãn ngày hết hạn: ngày có thể bị dính
+                # vào đầu giá trị địa chỉ (do bố cục/OCR gộp dòng)
+                if gia_tri is None:
+                    # Tìm ngày ở đầu giá trị của trường nhiều dòng khác trên dòng
+                    gia_tri = _tim_ngay_dau_gia_tri_khac(chuoi_goc, chuoi_khong_dau)
+                # Tìm thấy thì trả kèm độ tin cậy của dòng
+                if gia_tri is not None:
+                    # Trả kết quả
+                    return gia_tri, _diem_dong_an_toan(dong)
+                # Không có ngày trên dòng này thì xét dòng khác (không đoán)
+                continue
+            # Các trường ngày còn lại: tìm ngày trong phần giá trị sau nhãn
             gia_tri = _tach_ngay(phan_gia_tri)
             # Tìm thấy thì trả kèm độ tin cậy của dòng
             if gia_tri is not None:
@@ -973,6 +1230,10 @@ def _tach_truong_theo_nhan(cac_dong, ten_truong):
 
         # Các trường có thể xuống dòng: gom thêm dòng tiếp theo không có nhãn
         if ten_truong in _TRUONG_NHIEU_DONG:
+            # Lấy giá trị trên dòng nhãn, không lấn nhãn khác và bỏ tiền tố ngày
+            phan_gia_tri = _phan_gia_tri_nhieu_dong(
+                chuoi_goc, chuoi_khong_dau, ten_truong, match_nhan
+            )
             # Danh sách các mảnh chữ của trường
             cac_manh = []
             # Thêm phần trên dòng nhãn nếu có
@@ -985,11 +1246,16 @@ def _tach_truong_theo_nhan(cac_dong, ten_truong):
             for dong_sau in cac_dong[vi_tri_dong + 1 :]:
                 # Chuỗi không dấu của dòng sau
                 sau_khong_dau = _bo_dau_giu_do_dai(dong_sau["text"])
-                # Gặp nhãn trường khác/tiêu đề/dòng đánh dấu thì dừng gom
+                # Gặp nhãn trường khác/tiêu đề/ngày/MRZ thì dừng gom
                 if _la_dong_dung_gom(sau_khong_dau):
                     break
+                # Bỏ tiền tố ngày nếu dòng sau bị dính ngày ở đầu
+                manh_sau = _bo_tien_to_ngay(dong_sau["text"])
+                # Không còn nội dung địa chỉ thì dừng gom
+                if not manh_sau:
+                    break
                 # Gom dòng tiếp theo vào giá trị của trường
-                cac_manh.append(dong_sau["text"])
+                cac_manh.append(manh_sau)
                 # Ghi thêm độ tin cậy của dòng tiếp theo
                 cac_diem.append(_diem_dong_an_toan(dong_sau))
             # Nối các mảnh bằng một dấu cách
