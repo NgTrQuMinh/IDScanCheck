@@ -725,48 +725,61 @@ TRUONG_GPLX = (
     "ngay_het_han",
 )
 
-# BỘ NHÃN GPLX - GIẢ ĐỊNH, CHƯA ĐỐI CHIẾU MẪU/BỐ CỤC GPLX THẬT.
+# BỘ NHÃN GPLX - đã rà theo mẫu GPLX 2025 công khai (Số/No, Họ tên/Full name,
+# Ngày sinh/Date of birth, Hạng/Class, Ngày hết hạn/Expiration date) và mẫu cũ.
 # Mỗi trường có nhiều mẫu regex trên chuỗi đã bỏ dấu, chữ thường.
-# Khi có mẫu GPLX thật/chính thức, chỉ cần sửa các mẫu trong hằng số này.
+# Mẫu ngắn dễ trùng chữ trong giá trị được neo đầu dòng hoặc đòi dấu ':'/'.'.
 NHAN_GPLX = {
-    # Số giấy phép / số GPLX / No. / License No.
+    # Số giấy phép / số GPLX / Số/No / No. / License No.
     "so_giay_phep": (
-        r"\bso\s*/?\s*no\b\.?",
+        # "Số/No", "Số /No", "Số/N0" (OCR đôi khi đọc nhầm o thành 0)
+        r"\bso\s*/?\s*n[o0]\b\.?",
+        # "Số GPLX"
         r"\bso\s*gplx\b\.?",
-        r"\bso\s*giay\s*phep(?:\s*lai\s*xe)?\b\.?",
+        # "Số giấy phép", "Số giấy phép lái xe" (chấp nhận OCR mất chữ trong "giấy")
+        r"\bso\s*g[a-z]*y\s*ph[a-z]*p(?:\s*l[a-z]*i\s*x[a-z]*)?\b\.?",
+        # "Số bằng lái", "Số bằng lái xe"
+        r"\bso\s*bang(?:\s*lai(?:\s*xe)?)?\b\.?",
+        # "License No", "License Number"
         r"\blicense\s*(?:no\b\.?|number\b)",
-        r"\bno\b\.?",
-        r"\bso\b\.?",
+        # "License:" đứng đầu dòng
+        r"^\s*license\b(?=\s*[:.]|$)",
+        # "No." / "No:" đứng đầu dòng
+        r"^\s*no\b(?=\s*[:.]|$)",
+        # "Số:" / "Số." đứng đầu dòng
+        r"^\s*so\b(?=\s*[:.]|$)",
     ),
-    # Họ tên / họ và tên / Full name
+    # Họ tên / họ và tên / Full name / Name
     "ho_ten": (
         r"\bho\s*(?:va\s*)?ten\b",
         r"\bfull\s*name\b",
-        r"\bname\b",
+        r"^\s*name\b",
     ),
     # Ngày sinh / Date of birth / DOB
     "ngay_sinh": (
         r"\bngay\s*sinh\b",
         r"\bdate\s*of\s*birth\b",
         r"\bbirth\s*date\b",
-        r"\bdob\b",
+        r"^\s*dob\b",
     ),
-    # Hạng / hạng GPLX / Class
+    # Hạng / hạng GPLX / Class / Category
     "hang": (
-        r"\bhang\s*(?:gplx|giay\s*phep)?\b",
+        r"^\s*hang\b(?:\s*(?:gplx|giay\s*phep(?:\s*lai\s*xe)?))?",
         r"\bclass\b",
         r"\bcategory\b",
     ),
-    # Ngày hết hạn / có giá trị đến / Expiry date / Valid until
+    # Ngày hết hạn / có giá trị đến / Expiry - Expiration date / Valid until
     "ngay_het_han": (
-        r"\bngay\s*het\s*han\b",
+        r"\bngay\s*h[a-z]*t\s*[/\-]?\s*h[a-z]*n\b",
         r"\bhet\s*han\b",
         r"\bco\s*gia\s*tri\s*den\b",
-        r"\bdate\s*of\s*expiry\b",
-        r"\bexpiry\s*date\b",
-        r"\bexpiration\s*date\b",
+        r"\bdate\s*of\s*expir(?:y|ation)\b",
+        r"\bexpir(?:y|ation)\s*date\b",
+        r"\bexpiry\b",
+        r"\bexpires?\b",
         r"\bvalid\s*until\b",
         r"\bvalid\s*to\b",
+        r"\bvalid\s*thru\b",
     ),
 }
 
@@ -1391,17 +1404,23 @@ def _lay_nguong_tin_cay_gplx(cau_hinh=None):
     return float(NGUONG_TIN_CAY_OCR)
 
 
-# G13.04: tìm nhãn GPLX trên chuỗi đã bỏ dấu (ưu tiên lần xuất hiện cuối)
+# G13.04: tìm nhãn GPLX trên chuỗi đã bỏ dấu (chỉ trong phần trước dấu hai chấm)
 def _tim_nhan_gplx(chuoi_khong_dau, ten_truong):
-    """Trả match nhãn GPLX gần cuối dòng hoặc None nếu không thấy."""
+    """Trả match nhãn GPLX sớm nhất trước dấu hai chấm hoặc None nếu không thấy."""
+    # Vị trí dấu hai chấm đầu tiên ngăn nhãn với giá trị trên dòng
+    vi_tri_hai_cham = chuoi_khong_dau.find(":")
     # Match tốt nhất tìm được
     match_tot_nhat = None
-    # Duyệt các mẫu nhãn của trường trong bộ nhãn GIẢ ĐỊNH NHAN_GPLX
+    # Duyệt các mẫu nhãn của trường trong bộ nhãn NHAN_GPLX
     for mau in NHAN_GPLX.get(ten_truong, ()):
         # Tìm mọi lần xuất hiện mẫu trên dòng đã bỏ dấu
         for match in re.finditer(mau, chuoi_khong_dau):
-            # Chọn match bắt đầu muộn nhất (gần phần giá trị hơn)
-            if match_tot_nhat is None or match.start() > match_tot_nhat.start():
+            # Bỏ match nằm sau dấu hai chấm (đó là chữ nằm trong phần giá trị)
+            if vi_tri_hai_cham != -1 and match.start() >= vi_tri_hai_cham:
+                # Match không phải nhãn của trường
+                continue
+            # Chọn match bắt đầu sớm nhất (nhãn tiếng Việt đứng trước nhãn tiếng Anh)
+            if match_tot_nhat is None or match.start() < match_tot_nhat.start():
                 # Ghi nhận match tốt hơn
                 match_tot_nhat = match
     # Trả match tìm được (hoặc None)

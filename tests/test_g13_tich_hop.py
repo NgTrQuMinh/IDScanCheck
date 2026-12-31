@@ -196,6 +196,49 @@ def test_pipeline_mrz_thieu_ngay_sinh_hop_le_thanh_chua_ro(monkeypatch):
     assert ban_ghi.trang_thai == "chua_ro"
 
 
+def test_pipeline_mrz_bi_tach_nhieu_manh_van_nhan_ho_chieu(monkeypatch):
+    """Dòng MRZ bị OCR tách thành nhiều mảnh vẫn ghép lại thành hộ chiếu đúng."""
+    # Chia dòng 1 thành 3 mảnh và dòng 2 thành 2 mảnh, có thêm dòng chữ nhiễu phía trước
+    manh_1 = [MRZ_MAU[0][:13], MRZ_MAU[0][13:30], MRZ_MAU[0][30:]]
+    manh_2 = [MRZ_MAU[1][:20], MRZ_MAU[1][20:]]
+    # Dòng nhiễu không thuộc MRZ (giả lập tiêu đề trên hộ chiếu)
+    cac_dong = [
+        {"text": "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", "do_tin_cay": 0.99}
+    ]
+    # Thêm từng mảnh dòng 1 (chữ thường mô phỏng OCR)
+    for manh in manh_1:
+        cac_dong.append({"text": manh.lower(), "do_tin_cay": 0.96})
+    # Thêm từng mảnh dòng 2
+    for manh in manh_2:
+        cac_dong.append({"text": manh, "do_tin_cay": 0.92})
+    # Cài mock OCR trả các mảnh rời
+    _chuan_bi_ocr_gia(monkeypatch, cac_dong)
+    # Chạy pipeline
+    ban_ghi = pipeline._xu_ly_anh_da_doc(object(), "ho_chieu_tach.jpg")
+    # Vẫn nhận hộ chiếu và đúng dữ liệu MRZ
+    assert ban_ghi.loai_giay_to == "ho_chieu"
+    assert ban_ghi.so_ho_chieu == "L898902C3"
+    assert ban_ghi.ho_ten == "Eriksson Anna Maria"
+    # Độ tin cậy lấy giá trị nhỏ nhất trong các mảnh tạo nên 2 dòng MRZ
+    assert ban_ghi.do_tin_cay == 0.92
+
+
+def test_pipeline_mrz_bi_gop_trong_mot_dong_ocr_van_nhan_ho_chieu(monkeypatch):
+    """Hai dòng MRZ bị gộp chung một dòng OCR (kèm chữ ngăn) vẫn tách được."""
+    # Gộp 2 dòng MRZ sát nhau sau một đoạn chữ rác
+    dong_gop = "MRZ: " + MRZ_MAU[0] + MRZ_MAU[1] + " (hết)"
+    # Cài mock OCR chỉ trả một dòng gộp
+    _chuan_bi_ocr_gia(monkeypatch, [{"text": dong_gop, "do_tin_cay": 0.93}])
+    # Chạy pipeline
+    ban_ghi = pipeline._xu_ly_anh_da_doc(object(), "ho_chieu_gop.jpg")
+    # Vẫn nhận đúng hộ chiếu dù MRZ nằm chung dòng OCR
+    assert ban_ghi.loai_giay_to == "ho_chieu"
+    assert ban_ghi.so_ho_chieu == "L898902C3"
+    assert ban_ghi.ho_ten == "Eriksson Anna Maria"
+    # Độ tin cậy lấy từ dòng OCR chứa cả hai dòng MRZ
+    assert ban_ghi.do_tin_cay == 0.93
+
+
 def test_pipeline_mrz_gioi_tinh_khac_duoc_giu_nguyen(monkeypatch):
     """MRZ ghi X -> giới tính 'Khác', pipeline không đổi thành None."""
     # Đổi ký tự giới tính ở vị trí 21 (chỉ số 20) từ F sang X (không ảnh hưởng check digit)
@@ -319,6 +362,29 @@ def test_pipeline_cccd_cu_van_giu_duong_cccd(monkeypatch):
     assert ban_ghi.ho_ten == "Nguyễn Văn An"
     assert ban_ghi.ngay_sinh == "15/03/1990"
     assert ban_ghi.trang_thai == "can_xem_lai"
+
+
+def test_pipeline_l02_giu_loai_giay_to_gplx_khi_chua_tach_duoc_truong(monkeypatch):
+    """Có dấu hiệu GPLX nhưng không tách được trường nào -> L02 vẫn giữ loại GPLX."""
+    # Chỉ có dòng chứa từ khóa GPLX, không có nhãn kèm giá trị
+    _chuan_bi_ocr_gia(
+        monkeypatch,
+        [{"text": "GIẤY PHÉP LÁI XE", "do_tin_cay": 0.95}],
+    )
+    # Chạy pipeline
+    ban_ghi = pipeline._xu_ly_anh_da_doc(object(), "gplx_trong.jpg")
+    # Giữ loại GPLX, trạng thái chua_ro và đúng một lý do L02
+    assert ban_ghi.loai_giay_to == "gplx"
+    assert ban_ghi.trang_thai == "chua_ro"
+    assert [ly["ma"] for ly in ban_ghi.ly_do] == ["L02"]
+    # Không tự đoán trường nào khi không có giá trị
+    assert ban_ghi.so_giay_phep is None
+    assert ban_ghi.ho_ten is None
+    # Hàm tạo bản ghi lỗi cũng giữ được loại giấy tờ truyền vào (ví dụ hộ chiếu)
+    ban_ghi_ho_chieu = pipeline._tao_ban_ghi_loi(
+        "ho_chieu_trong.jpg", "L02", loai_giay_to="ho_chieu"
+    )
+    assert ban_ghi_ho_chieu.loai_giay_to == "ho_chieu"
 
 
 # ======================= Classifier theo loại giấy tờ =======================

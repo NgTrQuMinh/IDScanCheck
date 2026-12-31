@@ -159,6 +159,55 @@ def test_ngay_29_02_nam_nhuan_hop_le():
     assert "ngay_sinh" not in ket_qua["truong_chua_chac"]
 
 
+# Ca nhãn bị dính chữ/thiếu dấu hoặc có cả tiếng Anh vẫn nhận diện đúng
+def test_nhan_dinh_chu_va_song_ngu_van_tach_duoc():
+    """Nhãn dính chữ (Hoten, Ngaysinh, Hang/Class...) vẫn tách đủ 5 trường."""
+    # Các dòng giả lập OCR dính chữ và nhãn song ngữ
+    cac_dong = [
+        _dong("So/No: GIA-000003"),
+        _dong("Hoten: NGUYEN VAN GIA"),
+        _dong("Ngaysinh: 03/04/1992"),
+        _dong("Hang/Class: b2"),
+        _dong("Ngayht/Han/Expiration date: 03.04.2032"),
+    ]
+    # Gọi hàm tách trường
+    ket_qua = tach_truong_gplx(cac_dong)
+    # Giá trị được chuẩn hóa đúng
+    assert ket_qua["so_giay_phep"] == "GIA-000003"
+    assert ket_qua["ho_ten"] == "NGUYEN VAN GIA"
+    assert ket_qua["ngay_sinh"] == "03/04/1992"
+    assert ket_qua["hang"] == "B2"
+    assert ket_qua["ngay_het_han"] == "03/04/2032"
+    # Không trường nào bị coi là chưa chắc
+    assert ket_qua["truong_chua_chac"] == []
+
+
+# Ca nhãn khác trên thẻ (Ngày cấp, Nơi cư trú, Quốc tịch) không bị nhận nhầm
+def test_nhan_khac_tren_the_khong_bi_nham_sang_truong_gplx():
+    """Ngày cấp/Date of issue, Nơi cư trú, Quốc tịch không sinh giá trị GPLX."""
+    # Các dòng chỉ có nhãn không thuộc 5 trường GPLX
+    cac_dong = [
+        _dong("Ngày cấp/Date of issue: 05/06/2020"),
+        _dong("Nơi cư trú/Address: GIA"),
+        _dong("Quốc tịch/Nationality: GIA"),
+    ]
+    # Gọi hàm tách trường
+    ket_qua = tach_truong_gplx(cac_dong)
+    # Không trường nào bị nhận nhầm, đặc biệt ngày cấp không thành ngày hết hạn
+    assert all(ket_qua[ten_truong] is None for ten_truong in CAC_TRUONG_GPLX)
+    assert "ngay_het_han" in ket_qua["truong_chua_chac"]
+
+
+# Ca chữ "Số" trong "Số lượng" không bị nhận nhầm là nhãn số giấy phép
+def test_tu_so_trong_cau_khac_khong_bi_nhan_la_so_giay_phep():
+    """Chỉ nhãn Số/No đứng đầu hoặc Số giấy phép mới là nhãn số giấy phép."""
+    # Gọi hàm tách trường với dòng "Số lượng: 02"
+    ket_qua = tach_truong_gplx([_dong("Số lượng: 02")])
+    # Không nhận nhầm thành số giấy phép
+    assert ket_qua["so_giay_phep"] is None
+    assert "so_giay_phep" in ket_qua["truong_chua_chac"]
+
+
 # ======================= Thiếu trường và độ tin cậy =======================
 
 # Ca thiếu trường: trường vắng mặt phải None và nằm trong truong_chua_chac

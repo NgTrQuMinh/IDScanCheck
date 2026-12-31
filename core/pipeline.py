@@ -36,7 +36,7 @@ from core.image_io import doc_anh
 from core.logger import cau_hinh_logger
 from core.models import BanGhi, chuan_hoa_loai_giay_to, tao_ly_do
 from core.normalize import chuan_hoa_gioi_tinh, chuan_hoa_ho_ten
-from core.mrz import doc_mrz
+from core.mrz import DO_DAI_DONG_MRZ, doc_mrz
 from core.ocr import (
     lay_canh_bao_ocr,
     ocr_anh,
@@ -84,7 +84,15 @@ TRUONG_CCCD_DAC_TRUNG = (
 KY_TU_MRZ = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<")
 
 # G13: từ khóa đặc trưng của GPLX sau khi bỏ dấu, chữ thường
-TU_KHOA_GPLX = ("giay phep", "gplx", "license", "bang lai")
+TU_KHOA_GPLX = (
+    "giay phep",
+    "gplx",
+    "license",
+    "bang lai",
+    # OCR hay đọc mất chữ trong "giấy phép" nhưng vẫn nhận ra "lái xe"/"driver"
+    "lai xe",
+    "driver",
+)
 
 # 3 nhóm kết quả theo đúng thứ tự hiển thị
 CAC_NHOM = ("chac_chan", "can_xem_lai", "chua_ro")
@@ -152,9 +160,12 @@ def _gop_canh_bao(*cac_nguon) -> list:
 
 # Tạo BanGhi lỗi tối thiểu cho các trường hợp L02/L03/L13
 def _tao_ban_ghi_loi(
-    ten_file: str, ma_loi: str, thong_bao: Optional[str] = None
+    ten_file: str,
+    ma_loi: str,
+    thong_bao: Optional[str] = None,
+    loai_giay_to: Optional[str] = None,
 ) -> BanGhi:
-    """Trả BanGhi chua_ro chỉ gồm tên file và đúng một lý do ma_loi (truong=None)."""
+    """Trả BanGhi chua_ro chỉ gồm tên file, loại giấy tờ và đúng một lý do ma_loi."""
     # Bảng thông báo ứng với 3 mã lỗi pipeline tự tạo
     bang_thong_bao = {
         "L02": THONG_BAO_L02,
@@ -168,6 +179,7 @@ def _tao_ban_ghi_loi(
     # Tạo bản ghi với trạng thái chua_ro và lý do tương ứng
     return BanGhi(
         ten_file=ten_file,
+        loai_giay_to=chuan_hoa_loai_giay_to(loai_giay_to),
         trang_thai="chua_ro",
         ly_do=[tao_ly_do(ma_loi, None, thong_bao)],
     )
@@ -304,28 +316,108 @@ def _chuan_hoa_dong_mrz(chuoi) -> str:
     return "".join(unicodedata.normalize("NFC", chuoi).split()).upper()
 
 
-# Dò cặp dòng MRZ TD3 trong các dòng OCR; trả (ket_qua, diem_dong_1, diem_dong_2) hoặc None
+# Trích các cụm ký tự MRZ liên tục khỏi một dòng đã chuẩn hóa
+def _cac_doan_ky_tu_mrz(chuoi: str) -> list:
+    """Trả các cụm chỉ gồm ký tự MRZ (A-Z, 0-9, '<') theo thứ tự xuất hiện."""
+    # Ký tự ngoài bảng MRZ (dấu câu, chữ có dấu...) đóng vai trò dấu ngăn
+    return re.findall(r"[A-Z0-9<]+", chuoi)
+
+
+# Kiểm tra một chuỗi 44 ký tự có dạng dòng 1 MRZ TD3 hay không
+def _la_dong_1_mrz(chuoi) -> bool:
+    """Trả True nếu chuỗi dài 44, chỉ gồm ký tự MRZ, bắt đầu bằng P và có '<'."""
+    # Phải là chuỗi đúng 44 ký tự
+    if not isinstance(chuoi, str) or len(chuoi) != DO_DAI_DONG_MRZ:
+        # Sai độ dài hoặc sai kiểu
+        return False
+    # Dòng 1 của hộ chiếu TD3 phải bắt đầu bằng 'P'
+    if chuoi[0] != "P":
+        # Không phải hộ chiếu
+        return False
+    # Mọi ký tự phải thuộc bảng MRZ
+    if any(ky_tu not in KY_TU_MRZ for ky_tu in chuoi):
+        # Có ký tự lạ
+        return False
+    # Vùng họ tên phía sau vị trí 5 của dòng 1 luôn có ít nhất một ký tự '<'
+    return "<" in chuoi[5:]
+
+
+# Kiểm tra một chuỗi 44 ký tự có khớp cấu trúc dòng 2 MRZ TD3 hay không
+def _la_dong_2_mrz(chuoi) -> bool:
+    """Trả True nếu chuỗi đúng 44 ký tự và khớp các vị trí số/ngày/giới tính TD3."""
+    # Phải là chuỗi đúng 44 ký tự
+    if not isinstance(chuoi, str) or len(chuoi) != DO_DAI_DONG_MRZ:
+        # Sai độ dài hoặc sai kiểu
+        return False
+    # Mọi ký tự phải thuộc bảng MRZ
+    if any(ky_tu not in KY_TU_MRZ for ky_tu in chuoi):
+        # Có ký tự lạ
+        return False
+    # Ngày sinh (13-18) và ngày hết hạn (21-26) bắt buộc là chữ số
+    vi_tri_ngay = (13, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 26)
+    if any(chuoi[vi_tri] not in "0123456789" for vi_tri in vi_tri_ngay):
+        # Ngày không đúng dạng số
+        return False
+    # Bốn chữ số kiểm tra (vị trí 10, 20, 28, 44) phải là số, cho phép lệch tối đa 1
+    vi_tri_kiem_tra = (9, 19, 27, 43)
+    so_chu_so_kiem_tra = sum(
+        1 for vi_tri in vi_tri_kiem_tra if chuoi[vi_tri] in "0123456789"
+    )
+    if so_chu_so_kiem_tra < 3:
+        # Quá nhiều vị trí kiểm tra không phải chữ số
+        return False
+    # Vị trí giới tính (21) chỉ nhận M/F/X hoặc '<'
+    return chuoi[20] in "MFX<"
+
+
+# Lấy độ tin cậy nhỏ nhất của các dòng OCR đã đóng góp vào một đoạn MRZ
+def _diem_doan_mrz(nguon_ky_tu, bat_dau: int, ket_thuc: int):
+    """Trả độ tin cậy của đoạn [bat_dau, ket_thuc); thiếu ở dòng nào trả None."""
+    # Gom độ tin cậy theo từng dòng nguồn để không tính trùng một dòng
+    diem_theo_dong = {}
+    # Duyệt từng ký tự trong đoạn để biết nó đến từ dòng OCR nào
+    for vi_tri in range(bat_dau, ket_thuc):
+        # Lấy chỉ số dòng và độ tin cậy đã lưu
+        chi_so_dong, diem = nguon_ky_tu[vi_tri]
+        # Ghi đè cùng giá trị cho cùng một dòng
+        diem_theo_dong[chi_so_dong] = diem
+    # Có dòng thiếu độ tin cậy thì cả đoạn coi như không có độ tin cậy
+    if any(diem is None for diem in diem_theo_dong.values()):
+        # Không xác định được độ tin cậy
+        return None
+    # Trả giá trị nhỏ nhất (thận trọng)
+    return min(diem_theo_dong.values())
+
+
+# Dò cặp dòng MRZ TD3 trong các dòng OCR, chịu được dòng bị tách/gộp
 def _doc_mrz_tu_dong(cac_dong):
-    """Dò cặp dòng MRZ 44 ký tự (dòng 1 bắt đầu bằng P) rồi gọi doc_mrz."""
+    """Dò cặp dòng MRZ 44 ký tự (dòng 1 bắt đầu bằng P) rồi gọi doc_mrz.
+
+    Thử đường cũ trên các dòng đã đúng 44 ký tự trước, sau đó mới ghép luồng
+    ký tự để chịu được dòng OCR bị tách mảnh hoặc bị gộp chung một dòng.
+    """
     # Chỉ duyệt khi đầu vào là list/tuple
     if not isinstance(cac_dong, (list, tuple)):
         # Không có dòng nào để dò
         return None
-    # Danh sách ứng viên dạng (chuỗi chuẩn hóa, độ tin cậy)
+    # --- Lượt 1: giữ nguyên cách cũ cho các dòng đã chuẩn 44 ký tự ---
+    # Danh sách ứng viên dạng (chuỗi chuẩn hóa, độ tin cậy của dòng)
     ung_vien = []
-    # Duyệt từng dòng OCR theo thứ tự đã sắp xếp
+    # Duyệt từng dòng OCR
     for dong in cac_dong:
         # Chỉ xét dòng là dict
         if not isinstance(dong, dict):
             # Sang dòng kế tiếp
             continue
-        # Chuẩn hóa nội dung dòng thành dạng MRZ
+        # Chuẩn hóa nội dung dòng thành dạng MRZ (bỏ khoảng trắng, chữ hoa)
         chu = _chuan_hoa_dong_mrz(dong.get("text"))
-        # Ứng viên phải dài đúng 44 ký tự và chỉ gồm ký tự MRZ hợp lệ
-        if len(chu) == 44 and all(ky_tu in KY_TU_MRZ for ky_tu in chu):
+        # Chỉ nhận dòng dài đúng 44 ký tự và toàn ký tự MRZ hợp lệ
+        if len(chu) == DO_DAI_DONG_MRZ and all(
+            ky_tu in KY_TU_MRZ for ky_tu in chu
+        ):
             # Lưu ứng viên kèm độ tin cậy của dòng
             ung_vien.append((chu, _diem_dong_ocr(dong)))
-    # Duyệt các cặp ứng viên liền kề
+    # Duyệt các cặp ứng viên liền kề như bản cũ
     for chi_so in range(len(ung_vien) - 1):
         # Dòng đầu của cặp
         dong_1, diem_1 = ung_vien[chi_so]
@@ -343,10 +435,103 @@ def _doc_mrz_tu_dong(cac_dong):
         except Exception:
             # Thử cặp ứng viên kế tiếp
             continue
-        # Chỉ nhận kết quả là dict
+        # Chỉ nhận kết quả là dict như hành vi cũ
         if isinstance(ket_qua, dict):
             # Trả kết quả MRZ kèm độ tin cậy hai dòng
             return ket_qua, diem_1, diem_2
+    # --- Lượt 2: ghép luồng ký tự để chịu dòng bị tách mảnh/gộp chung ---
+    # Danh sách các mảnh ký tự MRZ theo đúng thứ tự đọc
+    cac_manh = []
+    # Với mỗi ký tự trong chuỗi gộp, lưu (chỉ số dòng nguồn, độ tin cậy)
+    nguon_ky_tu = []
+    # Duyệt từng dòng OCR theo thứ tự đã sắp xếp
+    for chi_so_dong, dong in enumerate(cac_dong):
+        # Chỉ xét dòng là dict
+        if not isinstance(dong, dict):
+            # Sang dòng kế tiếp
+            continue
+        # Chuẩn hóa nội dung dòng thành dạng MRZ (bỏ khoảng trắng, chữ hoa)
+        chu = _chuan_hoa_dong_mrz(dong.get("text"))
+        # Dòng rỗng thì bỏ qua
+        if not chu:
+            # Sang dòng kế tiếp
+            continue
+        # Độ tin cậy của dòng nguồn
+        diem = _diem_dong_ocr(dong)
+        # Tách các cụm ký tự MRZ, bỏ ký tự ngoài bảng MRZ
+        for manh in _cac_doan_ky_tu_mrz(chu):
+            # Lưu mảnh để ghép lại thành chuỗi liên tục
+            cac_manh.append(manh)
+            # Mỗi ký tự của mảnh đều thuộc dòng hiện tại
+            nguon_ky_tu.extend([(chi_so_dong, diem)] * len(manh))
+    # Không có ký tự MRZ nào thì không thể có hộ chiếu
+    if not cac_manh:
+        # Không tìm thấy MRZ
+        return None
+    # Ghép mọi mảnh theo thứ tự đọc: dòng bị tách sẽ liền lại, dòng bị gộp vẫn tách được
+    chuoi = "".join(cac_manh)
+    # Độ dài một dòng MRZ TD3
+    do_dai = DO_DAI_DONG_MRZ
+    # Danh sách ứng viên dòng 2 kèm vị trí bắt đầu trong chuỗi gộp
+    cac_dong_2 = []
+    # Duyệt mọi cửa sổ 44 ký tự có thể là dòng 2
+    for bat_dau in range(0, len(chuoi) - do_dai + 1):
+        # Lấy cửa sổ 44 ký tự
+        ung_vien_2 = chuoi[bat_dau : bat_dau + do_dai]
+        # Chỉ giữ cửa sổ khớp cấu trúc dòng 2 TD3
+        if _la_dong_2_mrz(ung_vien_2):
+            # Lưu vị trí và nội dung ứng viên dòng 2
+            cac_dong_2.append((bat_dau, ung_vien_2))
+    # Không có ứng viên dòng 2 thì dừng
+    if not cac_dong_2:
+        # Không tìm thấy cặp MRZ
+        return None
+    # Duyệt mọi vị trí có thể là đầu dòng 1
+    for bat_dau_1 in range(0, len(chuoi) - do_dai + 1):
+        # Dòng 1 TD3 phải bắt đầu bằng 'P'
+        if chuoi[bat_dau_1] != "P":
+            # Sang vị trí kế tiếp
+            continue
+        # Lấy cửa sổ 44 ký tự bắt đầu tại vị trí đang xét
+        ung_vien_1 = chuoi[bat_dau_1 : bat_dau_1 + do_dai]
+        # Kiểm tra cấu trúc dòng 1
+        if not _la_dong_1_mrz(ung_vien_1):
+            # Không phải dòng 1 hợp lệ
+            continue
+        # Vị trí kết thúc dòng 1 trong chuỗi gộp
+        ket_thuc_1 = bat_dau_1 + do_dai
+        # Tìm dòng 2 nằm sau dòng 1, gần nhất trước
+        for bat_dau_2, ung_vien_2 in cac_dong_2:
+            # Dòng 2 phải bắt đầu sau khi dòng 1 kết thúc
+            if bat_dau_2 < ket_thuc_1:
+                # Ứng viên này nằm trước hoặc chồng lên dòng 1
+                continue
+            # Không ghép nếu hai dòng cách nhau quá xa (tránh ghép nhầm văn bản khác)
+            if bat_dau_2 - ket_thuc_1 > 2 * do_dai:
+                # Các ứng viên sau còn xa hơn nên dừng
+                break
+            # Bọc lỗi bất ngờ để quay về đường OCR CCCD/GPLX
+            try:
+                # Gọi hàm thuần đọc MRZ hộ chiếu
+                ket_qua = doc_mrz([ung_vien_1, ung_vien_2])
+            # Lỗi bất ngờ khi đọc MRZ -> coi như không nhận diện hộ chiếu
+            except Exception:
+                # Thử cặp ứng viên kế tiếp
+                continue
+            # Chỉ nhận kết quả là dict có số hộ chiếu và họ tên
+            if (
+                isinstance(ket_qua, dict)
+                and ket_qua.get("so_ho_chieu") is not None
+                and ket_qua.get("ho_ten") is not None
+            ):
+                # Độ tin cậy của dòng 1 lấy theo các dòng OCR đã tạo ra nó
+                diem_1 = _diem_doan_mrz(nguon_ky_tu, bat_dau_1, ket_thuc_1)
+                # Độ tin cậy của dòng 2 lấy theo các dòng OCR đã tạo ra nó
+                diem_2 = _diem_doan_mrz(
+                    nguon_ky_tu, bat_dau_2, bat_dau_2 + do_dai
+                )
+                # Trả kết quả MRZ kèm độ tin cậy hai dòng
+                return ket_qua, diem_1, diem_2
     # Không tìm thấy cặp MRZ hộ chiếu
     return None
 
@@ -1190,8 +1375,12 @@ def _xu_ly_anh_da_doc(
         _chuan_hoa_ban_ghi(ban_ghi)
         # Không có trường CCCD nào (kể cả sau AI nếu bật) -> L02
         if not _co_truong_cccd(ban_ghi):
-            # Trả bản ghi chua_ro kèm L02
-            return _tao_ban_ghi_loi(ten_file, "L02")
+            # Giữ loại giấy tờ đã nhận diện (hộ chiếu/GPLX) dù chưa tách được trường
+            return _tao_ban_ghi_loi(
+                ten_file,
+                "L02",
+                loai_giay_to=getattr(ban_ghi, "loai_giay_to", None),
+            )
         # Gán đầy đủ cảnh báo ảnh (đã gộp cảnh báo tiền xử lý)
         ban_ghi.canh_bao_anh = list(canh_bao_anh_tong)
         # Gom lý do: L01, L04, L05, L06, L07, L08, L11... tùy dữ liệu
