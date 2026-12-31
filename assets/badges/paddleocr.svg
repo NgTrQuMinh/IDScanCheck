@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="28" viewBox="0 0 132 28" role="img" aria-label="PaddleOCR 3.8.0">
+  <rect width="132" height="28" rx="6" fill="#24292f"/>
+  <path d="M6 0h72v28H6a6 6 0 0 1-6-6V6a6 6 0 0 1 6-6z" fill="#0EA5E9"/>
+  <text x="39.0" y="18.5" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">PaddleOCR</text>
+  <text x="105.0" y="18.5" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">3.8.0</text>
+</svg>
