@@ -16,6 +16,7 @@ Cách chạy thử (tại thư mục gốc dự án):
     .\\venv\\Scripts\\python.exe -X utf8 main.py data\\samples\\loi\\file_hong.jpg
 """
 
+import math
 import re
 import unicodedata
 from pathlib import Path
@@ -33,9 +34,16 @@ from core.card_detector import nan_thang_the, phat_hien_cac_the
 from core.classifier import phat_hien_trung, phan_loai, thu_thap_ly_do
 from core.image_io import doc_anh
 from core.logger import cau_hinh_logger
-from core.models import BanGhi, tao_ly_do
+from core.models import BanGhi, chuan_hoa_loai_giay_to, tao_ly_do
 from core.normalize import chuan_hoa_gioi_tinh, chuan_hoa_ho_ten
-from core.ocr import lay_canh_bao_ocr, ocr_anh, sap_xep_dong, tach_truong_tu_ocr
+from core.mrz import doc_mrz
+from core.ocr import (
+    lay_canh_bao_ocr,
+    ocr_anh,
+    sap_xep_dong,
+    tach_truong_gplx,
+    tach_truong_tu_ocr,
+)
 from core.pdf_io import dem_trang_pdf, pdf_thanh_anh
 from core.preprocess import danh_gia_anh, preprocess
 from core.qr_reader import chuyen_ngay, doc_qr, tach_chuoi_qr
@@ -52,6 +60,31 @@ TRUONG_CCCD = (
     "ngay_cap",
     "ngay_het_han",
 )
+
+# G13: mọi trường dữ liệu có thể có trên BanGhi (CCCD, hộ chiếu, GPLX)
+TRUONG_DU_LIEU_MO_RONG = TRUONG_CCCD + (
+    "so_ho_chieu",
+    "quoc_tich",
+    "nuoc_cap",
+    "so_ca_nhan",
+    "so_giay_phep",
+    "hang",
+)
+
+# G13: trường đặc trưng chỉ CCCD mới có (dùng để ưu tiên đường CCCD)
+TRUONG_CCCD_DAC_TRUNG = (
+    "so_cccd",
+    "gioi_tinh",
+    "que_quan",
+    "noi_thuong_tru",
+    "ngay_cap",
+)
+
+# G13: ký tự hợp lệ trong dòng MRZ TD3 (chữ in hoa, chữ số, ký tự điền '<')
+KY_TU_MRZ = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<")
+
+# G13: từ khóa đặc trưng của GPLX sau khi bỏ dấu, chữ thường
+TU_KHOA_GPLX = ("giay phep", "gplx", "license", "bang lai")
 
 # 3 nhóm kết quả theo đúng thứ tự hiển thị
 CAC_NHOM = ("chac_chan", "can_xem_lai", "chua_ro")
@@ -162,6 +195,27 @@ def _gan_loi_he_thong(ban_ghi: BanGhi) -> BanGhi:
     return ban_ghi
 
 
+# Lấy danh sách trường bắt buộc theo loại giấy tờ từ cấu hình
+def _lay_truong_bat_buoc_theo_loai(cau_hinh: Optional[dict], loai: str) -> list:
+    """Trả trường bắt buộc của loại giấy tờ; CCCD giữ tương thích truong_bat_buoc."""
+    # CCCD: nếu người gọi truyền riêng truong_bat_buoc thì dùng đúng giá trị đó
+    if loai == "cccd" and isinstance(cau_hinh, dict) and "truong_bat_buoc" in cau_hinh:
+        # Đọc danh sách truyền riêng
+        gia_tri = cau_hinh.get("truong_bat_buoc")
+        # Chỉ nhận list/tuple
+        if isinstance(gia_tri, (list, tuple)):
+            # Trả bản sao danh sách
+            return list(gia_tri)
+    # Đọc bảng trường bắt buộc theo loại từ cấu hình
+    bang = _lay_gia_tri_cau_hinh(cau_hinh, "truong_bat_buoc_theo_loai")
+    # Có mục đúng loại thì dùng mục đó
+    if isinstance(bang, dict) and isinstance(bang.get(loai), (list, tuple)):
+        # Trả bản sao danh sách của loại này
+        return list(bang[loai])
+    # Cấu hình cũ không có bảng theo loại thì dùng danh sách chung
+    return list(_lay_gia_tri_cau_hinh(cau_hinh, "truong_bat_buoc"))
+
+
 # Ghi log lỗi bất ngờ ngắn gọn: chỉ loại lỗi, không ghi tên file hay dữ liệu CCCD (G11.01)
 def _ghi_log_loi(ten_file: str, loi: Exception) -> None:
     """Ghi cảnh báo vào logger chung; bỏ qua ten_file để log không lưu tên file người dùng."""
@@ -192,17 +246,330 @@ def _co_gia_tri(gia_tri) -> bool:
     return True
 
 
-# Kiểm tra bản ghi có ít nhất một trong 8 trường CCCD có dữ liệu hay không
+# Kiểm tra bản ghi có ít nhất một trường dữ liệu (CCCD/hộ chiếu/GPLX) hay không
 def _co_truong_cccd(ban_ghi: BanGhi) -> bool:
-    """Trả True nếu bản ghi có ít nhất một trường CCCD khác rỗng."""
-    # Duyệt lần lượt 8 trường dữ liệu CCCD
-    for ten_truong in TRUONG_CCCD:
+    """Trả True nếu bản ghi có ít nhất một trường dữ liệu khác rỗng."""
+    # Duyệt lần lượt mọi trường dữ liệu của các loại giấy tờ
+    for ten_truong in TRUONG_DU_LIEU_MO_RONG:
         # Nếu một trường có dữ liệu thì dừng ngay
         if _co_gia_tri(getattr(ban_ghi, ten_truong, None)):
             # Có ít nhất một trường đọc được
             return True
     # Không trường nào có dữ liệu
     return False
+
+
+# Kiểm tra bản ghi CCCD có ít nhất một trường đặc trưng của CCCD hay không
+def _co_du_lieu_cccd_dac_trung(ban_ghi: BanGhi) -> bool:
+    """Trả True nếu bản ghi có ít nhất một trường chỉ CCCD mới có."""
+    # Duyệt các trường đặc trưng của CCCD
+    for ten_truong in TRUONG_CCCD_DAC_TRUNG:
+        # Có dữ liệu ở trường đặc trưng thì ưu tiên đường CCCD
+        if _co_gia_tri(getattr(ban_ghi, ten_truong, None)):
+            # Xác nhận đây là dữ liệu CCCD
+            return True
+    # Không có trường đặc trưng nào
+    return False
+
+
+# Đọc độ tin cậy của một dòng OCR đã sắp xếp; thiếu/sai trả None
+def _diem_dong_ocr(dong):
+    """Trả độ tin cậy dạng float hữu hạn của dòng OCR; không hợp lệ trả None."""
+    # Chỉ đọc được từ dict
+    if not isinstance(dong, dict):
+        # Không có độ tin cậy
+        return None
+    # Lấy giá trị độ tin cậy
+    gia_tri = dong.get("do_tin_cay")
+    # Chỉ nhận số thực/int hợp lệ (không nhận bool)
+    if not isinstance(gia_tri, (int, float)) or isinstance(gia_tri, bool):
+        # Thiếu hoặc sai kiểu
+        return None
+    # Loại NaN/inf
+    if not math.isfinite(float(gia_tri)):
+        # Giá trị không hữu hạn coi như thiếu
+        return None
+    # Trả về float hợp lệ
+    return float(gia_tri)
+
+
+# Chuẩn hóa một dòng OCR thành ứng viên MRZ: bỏ khoảng trắng, đổi chữ hoa
+def _chuan_hoa_dong_mrz(chuoi) -> str:
+    """Trả chuỗi bỏ mọi khoảng trắng và đổi chữ hoa; không phải chuỗi trả rỗng."""
+    # Chỉ xử lý chuỗi
+    if not isinstance(chuoi, str):
+        # Không phải chuỗi thì không phải dòng MRZ
+        return ""
+    # Chuẩn hóa NFC, bỏ mọi khoảng trắng rồi đổi chữ hoa
+    return "".join(unicodedata.normalize("NFC", chuoi).split()).upper()
+
+
+# Dò cặp dòng MRZ TD3 trong các dòng OCR; trả (ket_qua, diem_dong_1, diem_dong_2) hoặc None
+def _doc_mrz_tu_dong(cac_dong):
+    """Dò cặp dòng MRZ 44 ký tự (dòng 1 bắt đầu bằng P) rồi gọi doc_mrz."""
+    # Chỉ duyệt khi đầu vào là list/tuple
+    if not isinstance(cac_dong, (list, tuple)):
+        # Không có dòng nào để dò
+        return None
+    # Danh sách ứng viên dạng (chuỗi chuẩn hóa, độ tin cậy)
+    ung_vien = []
+    # Duyệt từng dòng OCR theo thứ tự đã sắp xếp
+    for dong in cac_dong:
+        # Chỉ xét dòng là dict
+        if not isinstance(dong, dict):
+            # Sang dòng kế tiếp
+            continue
+        # Chuẩn hóa nội dung dòng thành dạng MRZ
+        chu = _chuan_hoa_dong_mrz(dong.get("text"))
+        # Ứng viên phải dài đúng 44 ký tự và chỉ gồm ký tự MRZ hợp lệ
+        if len(chu) == 44 and all(ky_tu in KY_TU_MRZ for ky_tu in chu):
+            # Lưu ứng viên kèm độ tin cậy của dòng
+            ung_vien.append((chu, _diem_dong_ocr(dong)))
+    # Duyệt các cặp ứng viên liền kề
+    for chi_so in range(len(ung_vien) - 1):
+        # Dòng đầu của cặp
+        dong_1, diem_1 = ung_vien[chi_so]
+        # Dòng 1 của hộ chiếu TD3 phải bắt đầu bằng 'P'
+        if not dong_1.startswith("P"):
+            # Không phải dòng đầu hộ chiếu, thử cặp kế tiếp
+            continue
+        # Dòng thứ hai của cặp
+        dong_2, diem_2 = ung_vien[chi_so + 1]
+        # Bọc lỗi bất ngờ để quay về đường OCR CCCD/GPLX
+        try:
+            # Gọi hàm thuần đọc MRZ hộ chiếu
+            ket_qua = doc_mrz([dong_1, dong_2])
+        # Lỗi bất ngờ khi đọc MRZ -> coi như không nhận diện hộ chiếu
+        except Exception:
+            # Thử cặp ứng viên kế tiếp
+            continue
+        # Chỉ nhận kết quả là dict
+        if isinstance(ket_qua, dict):
+            # Trả kết quả MRZ kèm độ tin cậy hai dòng
+            return ket_qua, diem_1, diem_2
+    # Không tìm thấy cặp MRZ hộ chiếu
+    return None
+
+
+# Tạo BanGhi hộ chiếu (nguồn OCR) từ kết quả doc_mrz, kèm cảnh báo dạng lý do L05
+def _tao_ban_ghi_tu_mrz(ket_qua_mrz: dict, ten_file: str, diem_1, diem_2) -> BanGhi:
+    """Dựng BanGhi loai_giay_to='ho_chieu' từ kết quả doc_mrz; không tự lên chac_chan."""
+    # Độ tin cậy chung chỉ có khi cả hai dòng đều có số hợp lệ
+    if diem_1 is not None and diem_2 is not None:
+        # Lấy giá trị nhỏ nhất (thận trọng)
+        do_tin_cay = float(min(diem_1, diem_2))
+    # Thiếu một trong hai dòng thì coi như không có độ tin cậy chung
+    else:
+        # Không có độ tin cậy
+        do_tin_cay = None
+    # Độ tin cậy theo trường cho các trường bắt buộc của hộ chiếu
+    do_tin_cay_truong = {}
+    # Chỉ gán khi có độ tin cậy chung hợp lệ
+    if do_tin_cay is not None:
+        # Gán cùng độ tin cậy cho các trường đọc từ MRZ
+        for ten_truong in ("so_ho_chieu", "ho_ten", "ngay_sinh", "ngay_het_han"):
+            # Độ tin cậy của trường lấy theo hai dòng MRZ
+            do_tin_cay_truong[ten_truong] = do_tin_cay
+    # Tạo bản ghi hộ chiếu; dùng chung ho_ten/ngay_sinh/gioi_tinh/ngay_het_han
+    ban_ghi = BanGhi(
+        ten_file=ten_file,
+        loai_giay_to="ho_chieu",
+        so_ho_chieu=ket_qua_mrz.get("so_ho_chieu"),
+        ho_ten=ket_qua_mrz.get("ho_ten"),
+        ngay_sinh=ket_qua_mrz.get("ngay_sinh"),
+        gioi_tinh=ket_qua_mrz.get("gioi_tinh"),
+        ngay_het_han=ket_qua_mrz.get("ngay_het_han"),
+        quoc_tich=ket_qua_mrz.get("quoc_tich"),
+        nuoc_cap=ket_qua_mrz.get("nuoc_cap"),
+        so_ca_nhan=ket_qua_mrz.get("so_ca_nhan"),
+        nguon="ocr",
+        do_tin_cay=do_tin_cay,
+        do_tin_cay_truong=do_tin_cay_truong or None,
+    )
+    # Gom cảnh báo MRZ thành lý do L05 (mã mềm hiện có, không thêm mã mới)
+    cac_canh_bao = ket_qua_mrz.get("canh_bao")
+    # Chỉ duyệt khi là list/tuple
+    if isinstance(cac_canh_bao, (list, tuple)):
+        # Duyệt từng câu cảnh báo
+        for cau in cac_canh_bao:
+            # Chỉ nhận chuỗi có nội dung
+            if isinstance(cau, str) and cau.strip():
+                # Gắn lý do L05 chung cho bản ghi hộ chiếu
+                ban_ghi.ly_do.append(tao_ly_do("L05", None, cau.strip()))
+    # Trả bản ghi hộ chiếu
+    return ban_ghi
+
+
+# Bỏ dấu tiếng Việt, đổi chữ thường để tìm dấu hiệu GPLX trong văn bản OCR
+def _bo_dau_chu_thuong(chuoi) -> str:
+    """Trả chuỗi không dấu, chữ thường; không phải chuỗi trả rỗng."""
+    # Chỉ xử lý chuỗi
+    if not isinstance(chuoi, str):
+        # Không phải chuỗi
+        return ""
+    # Đổi Đ/đ sang D/d trước khi tách dấu
+    chuoi_thap = chuoi.replace("Đ", "D").replace("đ", "d")
+    # Tách dấu tổ hợp Unicode
+    da_tach = unicodedata.normalize("NFD", chuoi_thap)
+    # Giữ ký tự không phải dấu tổ hợp rồi đổi chữ thường
+    return "".join(
+        ky_tu for ky_tu in da_tach if unicodedata.category(ky_tu) != "Mn"
+    ).lower()
+
+
+# Kiểm tra các dòng OCR có dấu hiệu đặc trưng của giấy phép lái xe hay không
+def _co_dau_hieu_gplx(cac_dong) -> bool:
+    """Trả True nếu văn bản OCR có từ khóa/nhãn hạng đặc trưng của GPLX."""
+    # Chỉ duyệt khi đầu vào là list/tuple
+    if not isinstance(cac_dong, (list, tuple)):
+        # Không có dòng nào
+        return False
+    # Ghép văn bản đã bỏ dấu, chữ thường của mọi dòng hợp lệ
+    cac_phan = []
+    # Duyệt từng dòng OCR
+    for dong in cac_dong:
+        # Chỉ xét dòng là dict
+        if isinstance(dong, dict):
+            # Thêm nội dung đã bỏ dấu
+            cac_phan.append(_bo_dau_chu_thuong(dong.get("text")))
+    # Ghép thành một văn bản để tìm dấu hiệu
+    van_ban = " ".join(cac_phan)
+    # Có từ khóa đặc trưng thì nhận là GPLX
+    for tu_khoa in TU_KHOA_GPLX:
+        # Kiểm tra từ khóa có trong văn bản
+        if tu_khoa in van_ban:
+            # Tìm thấy dấu hiệu GPLX
+            return True
+    # Nhãn hạng có dấu hai chấm là tín hiệu mạnh thường gặp trên GPLX
+    return re.search(r"\b(?:hang|class|category)\s*[:.]", van_ban) is not None
+
+
+# Tạo BanGhi GPLX (nguồn OCR) từ kết quả tach_truong_gplx, giữ cảnh báo dạng L05
+def _tach_ban_ghi_gplx(cac_dong, ten_file: str, cau_hinh: Optional[dict]) -> Optional[BanGhi]:
+    """Dựng BanGhi loai_giay_to='gplx' từ tach_truong_gplx; lỗi trả None."""
+    # Đầu vào phải là list/tuple để chỉ số cảnh báo và trường chưa chắc khớp 1:1
+    if not isinstance(cac_dong, (list, tuple)):
+        # Không dựng được bản ghi
+        return None
+    # Gọi hàm thuần tách 5 trường GPLX
+    ket_qua = tach_truong_gplx(cac_dong, cau_hinh)
+    # Kết quả phải là dict
+    if not isinstance(ket_qua, dict):
+        # Không dựng được bản ghi
+        return None
+    # Độ tin cậy theo trường được chấp nhận
+    do_tin_cay_truong = ket_qua.get("do_tin_cay_truong")
+    # Chỉ giữ khi là dict
+    if not isinstance(do_tin_cay_truong, dict):
+        # Không có độ tin cậy theo trường
+        do_tin_cay_truong = {}
+    # Sao chép để không dùng chung tham chiếu
+    do_tin_cay_truong = dict(do_tin_cay_truong)
+    # Gom các độ tin cậy hợp lệ để tính độ tin cậy chung
+    cac_diem = [
+        float(diem)
+        for diem in do_tin_cay_truong.values()
+        if isinstance(diem, (int, float))
+        and not isinstance(diem, bool)
+        and math.isfinite(float(diem))
+    ]
+    # Độ tin cậy chung là giá trị nhỏ nhất nếu có
+    do_tin_cay = min(cac_diem) if cac_diem else None
+    # Tạo bản ghi GPLX; dùng chung ho_ten/ngay_sinh/ngay_het_han
+    ban_ghi = BanGhi(
+        ten_file=ten_file,
+        loai_giay_to="gplx",
+        so_giay_phep=ket_qua.get("so_giay_phep"),
+        ho_ten=ket_qua.get("ho_ten"),
+        ngay_sinh=ket_qua.get("ngay_sinh"),
+        hang=ket_qua.get("hang"),
+        ngay_het_han=ket_qua.get("ngay_het_han"),
+        nguon="ocr",
+        do_tin_cay=do_tin_cay,
+        do_tin_cay_truong=do_tin_cay_truong or None,
+    )
+    # Danh sách trường chưa chắc
+    ds_truong = ket_qua.get("truong_chua_chac")
+    # Chỉ dùng khi là list/tuple
+    if not isinstance(ds_truong, (list, tuple)):
+        # Không có trường chưa chắc
+        ds_truong = []
+    # Danh sách cảnh báo
+    ds_canh_bao = ket_qua.get("canh_bao")
+    # Chỉ dùng khi là list/tuple
+    if not isinstance(ds_canh_bao, (list, tuple)):
+        # Không có cảnh báo
+        ds_canh_bao = []
+    # Ghép từng cảnh báo với trường tương ứng thành lý do L05 (mã mềm hiện có)
+    for chi_so, cau in enumerate(ds_canh_bao):
+        # Bỏ qua cảnh báo rỗng/sai kiểu
+        if not isinstance(cau, str) or not cau.strip():
+            # Sang cảnh báo kế tiếp
+            continue
+        # Lấy tên trường cùng vị trí nếu có
+        truong = ds_truong[chi_so] if chi_so < len(ds_truong) else None
+        # Chỉ nhận tên trường là chuỗi
+        if not isinstance(truong, str) or not truong.strip():
+            # Không rõ trường thì để None
+            truong = None
+        # Gắn lý do L05 với câu cảnh báo gốc
+        ban_ghi.ly_do.append(tao_ly_do("L05", truong, cau.strip()))
+    # Trường chưa chắc nào chưa có cảnh báo đi kèm thì thêm câu chung
+    for chi_so in range(len(ds_canh_bao), len(ds_truong)):
+        # Lấy tên trường
+        truong = ds_truong[chi_so]
+        # Chỉ nhận tên trường là chuỗi có nội dung
+        if isinstance(truong, str) and truong.strip():
+            # Gắn lý do L05 chung cho trường chưa chắc
+            ban_ghi.ly_do.append(
+                tao_ly_do("L05", truong.strip(), f"Dòng '{truong.strip()}' đọc chưa chắc chắn")
+            )
+    # Trả bản ghi GPLX
+    return ban_ghi
+
+
+# Tách một bản ghi từ các dòng OCR: ưu tiên MRZ hộ chiếu, rồi GPLX có dấu hiệu, rồi CCCD
+def _tach_ban_ghi_tu_dong(cac_dong, ten_file: str, cau_hinh: Optional[dict]) -> Optional[BanGhi]:
+    """Trả BanGhi đã nhận loại giấy tờ (CCCD/hộ chiếu/GPLX) hoặc None nếu lỗi."""
+    # --- 1) Ưu tiên hộ chiếu nếu có cặp dòng MRZ TD3 ---
+    ket_qua_mrz = _doc_mrz_tu_dong(cac_dong)
+    # Tìm thấy MRZ thì dựng bản ghi hộ chiếu luôn
+    if ket_qua_mrz is not None:
+        # Tách kết quả MRZ và độ tin cậy hai dòng
+        du_lieu_mrz, diem_1, diem_2 = ket_qua_mrz
+        # Trả bản ghi hộ chiếu
+        return _tao_ban_ghi_tu_mrz(du_lieu_mrz, ten_file, diem_1, diem_2)
+    # --- 2) GPLX có dấu hiệu đặc trưng thì ưu tiên trước CCCD ---
+    # Số GPLX 12 chữ số và nhãn so/no dễ bị bộ tách CCCD nhận nhầm nên phải xét trước
+    co_dau_hieu_gplx = _co_dau_hieu_gplx(cac_dong)
+    # Chỉ gọi bộ tách GPLX khi thật sự có dấu hiệu đặc trưng
+    if co_dau_hieu_gplx:
+        # Dựng bản ghi GPLX từ bộ tách GPLX
+        ban_ghi_gplx = _tach_ban_ghi_gplx(cac_dong, ten_file, cau_hinh)
+        # Dựng được thì dùng bản ghi GPLX
+        if isinstance(ban_ghi_gplx, BanGhi):
+            # Trả bản ghi GPLX
+            return ban_ghi_gplx
+    # --- 3) Tách theo bộ nhãn CCCD như trước ---
+    ban_ghi_cccd = tach_truong_tu_ocr(cac_dong, ten_file)
+    # Lỗi tách CCCD thì trả nguyên để nơi gọi xử lý như cũ
+    if not isinstance(ban_ghi_cccd, BanGhi):
+        # Trả None/giá trị lỗi
+        return ban_ghi_cccd
+    # Có dữ liệu đặc trưng CCCD thì giữ đường CCCD
+    if _co_du_lieu_cccd_dac_trung(ban_ghi_cccd):
+        # Trả bản ghi CCCD
+        return ban_ghi_cccd
+    # Không có dữ liệu CCCD đặc trưng nhưng có dấu hiệu GPLX thì thử GPLX lần cuối
+    if co_dau_hieu_gplx:
+        # Dựng bản ghi GPLX từ bộ tách GPLX
+        ban_ghi_gplx = _tach_ban_ghi_gplx(cac_dong, ten_file, cau_hinh)
+        # Dựng được thì dùng bản ghi GPLX
+        if isinstance(ban_ghi_gplx, BanGhi):
+            # Trả bản ghi GPLX
+            return ban_ghi_gplx
+    # Mặc định trả bản ghi CCCD đã tách
+    return ban_ghi_cccd
 
 # Chuẩn hóa chuỗi thường: NFC, bỏ khoảng trắng đầu cuối, gộp khoảng trắng giữa
 def _chuan_hoa_chuoi(chuoi):
@@ -268,15 +635,36 @@ def _chuan_hoa_ban_ghi(ban_ghi: BanGhi) -> BanGhi:
                 # Đổi sang dd/mm/yyyy hoặc giữ nguyên chuỗi gốc
                 setattr(ban_ghi, ten_truong, _doi_dinh_dang_ngay(gia_tri_sach))
     # --- giới tính: đưa về Nam/Nữ, không nhận ra thì None ---
-    gioi_tinh, _ly_do_gioi_tinh = chuan_hoa_gioi_tinh(getattr(ban_ghi, "gioi_tinh", None))
-    # Gán giới tính đã chuẩn hóa
-    ban_ghi.gioi_tinh = gioi_tinh
+    gioi_tinh_goc = getattr(ban_ghi, "gioi_tinh", None)
+    # Hộ chiếu MRZ có thể ghi giới tính X -> "Khác", giữ nguyên giá trị này
+    if (
+        getattr(ban_ghi, "loai_giay_to", None) == "ho_chieu"
+        and isinstance(gioi_tinh_goc, str)
+        and gioi_tinh_goc.strip() == "Khác"
+    ):
+        # Giữ giới tính Khác của hộ chiếu
+        ban_ghi.gioi_tinh = "Khác"
+    # Các trường hợp khác chuẩn hóa bình thường
+    else:
+        # Đưa giới tính về Nam/Nữ, không nhận ra thì None
+        gioi_tinh, _ly_do_gioi_tinh = chuan_hoa_gioi_tinh(gioi_tinh_goc)
+        # Gán giới tính đã chuẩn hóa
+        ban_ghi.gioi_tinh = gioi_tinh
     # --- họ tên: viết hoa đầu mỗi từ, giữ dấu tiếng Việt ---
     ho_ten, _ly_do_ho_ten = chuan_hoa_ho_ten(getattr(ban_ghi, "ho_ten", None))
     # Gán họ tên đã chuẩn hóa
     ban_ghi.ho_ten = ho_ten
     # --- các trường chữ khác: chỉ chuẩn hóa NFC/khoảng trắng ---
-    for ten_truong in ("que_quan", "noi_thuong_tru"):
+    for ten_truong in (
+        "que_quan",
+        "noi_thuong_tru",
+        "so_ho_chieu",
+        "quoc_tich",
+        "nuoc_cap",
+        "so_ca_nhan",
+        "so_giay_phep",
+        "hang",
+    ):
         # Chuẩn hóa chuỗi và gán lại
         setattr(ban_ghi, ten_truong, _chuan_hoa_chuoi(getattr(ban_ghi, ten_truong, None)))
     # Trả lại bản ghi đã chuẩn hóa để gọi tiếp
@@ -427,9 +815,11 @@ def _diem_ban_ghi_theo_the(ban_ghi: BanGhi, truong_bat_buoc) -> tuple:
         for ten_truong in truong_bat_buoc
         if _co_gia_tri(getattr(ban_ghi, ten_truong, None))
     )
-    # Đếm tổng số trường CCCD có dữ liệu để phá hòa
+    # Đếm tổng số trường dữ liệu (CCCD/hộ chiếu/GPLX) để phá hòa
     so_truong_cccd = sum(
-        1 for ten_truong in TRUONG_CCCD if _co_gia_tri(getattr(ban_ghi, ten_truong, None))
+        1
+        for ten_truong in TRUONG_DU_LIEU_MO_RONG
+        if _co_gia_tri(getattr(ban_ghi, ten_truong, None))
     )
     # Cộng độ tin cậy theo trường nếu có để phá hòa tiếp
     tong_tin_cay = 0.0
@@ -466,8 +856,6 @@ def _xu_ly_ocr_tung_the(
     if not cac_tu_the:
         # Đường lui ảnh gốc
         return None
-    # Danh sách trường bắt buộc và ngưỡng tin cậy theo cấu hình
-    truong_bat_buoc = _lay_gia_tri_cau_hinh(cau_hinh, "truong_bat_buoc")
     # Ngưỡng tin cậy OCR để tạo cảnh báo L05
     nguong = _lay_gia_tri_cau_hinh(cau_hinh, "nguong_tin_cay_ocr")
     # Lưu kết quả tốt nhất: (điểm, BanGhi, ket_qua_ocr, canh_bao_anh, van_ban_ocr)
@@ -538,10 +926,10 @@ def _xu_ly_ocr_tung_the(
         if not van_ban_ocr.strip():
             # Xét thẻ kế tiếp
             continue
-        # Tách trường từ dòng OCR của thẻ
+        # Tách trường từ dòng OCR của thẻ (CCCD/hộ chiếu/GPLX)
         try:
-            # Tách theo nhãn + regex
-            ban_ghi = tach_truong_tu_ocr(cac_dong, ten_file)
+            # Nhận loại giấy tờ rồi tách theo nhãn + regex
+            ban_ghi = _tach_ban_ghi_tu_dong(cac_dong, ten_file, cau_hinh)
         # Lỗi bất ngờ khi tách trường -> bỏ thẻ này
         except Exception as loi:
             # Ghi log ngắn gọn
@@ -552,8 +940,12 @@ def _xu_ly_ocr_tung_the(
         if not isinstance(ban_ghi, BanGhi):
             # Xét thẻ kế tiếp
             continue
+        # Lấy trường bắt buộc theo đúng loại giấy tờ của thẻ
+        loai_the = chuan_hoa_loai_giay_to(getattr(ban_ghi, "loai_giay_to", None))
+        # Danh sách trường bắt buộc của loại giấy tờ này
+        truong_bat_buoc_the = _lay_truong_bat_buoc_theo_loai(cau_hinh, loai_the)
         # Tính điểm xếp hạng thẻ này
-        diem = _diem_ban_ghi_theo_the(ban_ghi, truong_bat_buoc)
+        diem = _diem_ban_ghi_theo_the(ban_ghi, truong_bat_buoc_the)
         # Giữ lại thẻ có điểm cao hơn (bằng điểm thì giữ thẻ gặp trước)
         if tot_nhat is None or diem > tot_nhat[0]:
             # Lưu bộ kết quả của thẻ tốt nhất hiện tại
@@ -675,15 +1067,15 @@ def _xu_ly_ocr(
         # Trả L02
         return None, canh_bao_anh, canh_bao_ocr, "", "L02"
     try:
-        # Tách các trường CCCD từ dòng OCR bằng nhãn + regex
-        ban_ghi_ocr = tach_truong_tu_ocr(cac_dong, ten_file)
+        # Tách trường từ dòng OCR (CCCD/hộ chiếu MRZ/GPLX)
+        ban_ghi_ocr = _tach_ban_ghi_tu_dong(cac_dong, ten_file, cau_hinh)
     # Bắt lỗi bất ngờ khi tách trường
     except Exception as loi:
         # Ghi log ngắn gọn
         _ghi_log_loi(ten_file, loi)
         # Trả L13
         return None, canh_bao_anh, canh_bao_ocr, "", "L13"
-    # tach_truong_tu_ocr trả None/sai kiểu là lỗi hệ thống
+    # Hàm tách trả None/sai kiểu là lỗi hệ thống
     if not isinstance(ban_ghi_ocr, BanGhi):
         # Ghi log ngắn gọn, không kèm tên file (G11.01)
         cau_hinh_logger().warning("Không tạo được bản ghi OCR")
@@ -782,8 +1174,10 @@ def _xu_ly_anh_da_doc(
             return _tao_ban_ghi_loi(ten_file, ma_loi)
         # Bản ghi mặc định là kết quả OCR theo quy tắc
         ban_ghi = ban_ghi_ocr
-        # Chỉ gọi AI khi người gọi bật rõ ràng dung_ai=True
-        if dung_ai:
+        # Chỉ gọi AI cho CCCD khi người gọi bật rõ ràng dung_ai=True
+        la_cccd = getattr(ban_ghi_ocr, "loai_giay_to", "cccd") == "cccd"
+        # Hộ chiếu/GPLX giữ nguyên kết quả OCR vì AI hiện chỉ hỗ trợ CCCD
+        if dung_ai and la_cccd:
             # Gọi AI chuẩn hóa văn bản OCR; lỗi trả None để fallback OCR
             du_lieu_ai = _thu_chuan_hoa_bang_ai(van_ban_ocr, ten_file)
             # AI thành công thì dùng dữ liệu AI làm nguồn chính thức

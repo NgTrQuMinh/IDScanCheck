@@ -35,6 +35,16 @@ NGUONG_TIN_CAY_OCR = 0.8
 # Ba trường bắt buộc phải có; thiếu trường nào sinh lý do L01 (chưa rõ)
 TRUONG_BAT_BUOC = ["so_cccd", "ho_ten", "ngay_sinh"]
 
+# G13: trường bắt buộc theo từng loại giấy tờ (thiếu trường nào sinh L01)
+TRUONG_BAT_BUOC_THEO_LOAI = {
+    # CCCD giữ nguyên 3 trường như trước G13
+    "cccd": list(TRUONG_BAT_BUOC),
+    # Hộ chiếu: số hộ chiếu, họ tên, ngày sinh, ngày hết hạn
+    "ho_chieu": ["so_ho_chieu", "ho_ten", "ngay_sinh", "ngay_het_han"],
+    # Giấy phép lái xe: số GPLX, họ tên, ngày sinh, hạng, ngày hết hạn
+    "gplx": ["so_giay_phep", "ho_ten", "ngay_sinh", "hang", "ngay_het_han"],
+}
+
 # Dung lượng tối đa cho mỗi ảnh (MB); quá mức sinh lý do L03 (chưa rõ)
 DUNG_LUONG_TOI_DA_MB = 5
 
@@ -59,8 +69,12 @@ CANH_DAI_TOI_DA_PDF = 5000
 
 # Cấu hình nghiệp vụ đầy đủ (đúng theo docs/CLASSIFICATION_RULES.md mục 3)
 CAU_HINH = {
-    # Thiếu trường nào trong đây là chua_ro (L01)
+    # Thiếu trường nào trong đây là chua_ro (L01); giữ cho tương thích CCCD
     "truong_bat_buoc": list(TRUONG_BAT_BUOC),
+    # G13: trường bắt buộc theo loại giấy tờ (cccd/ho_chieu/gplx)
+    "truong_bat_buoc_theo_loai": {
+        loai: list(ds) for loai, ds in TRUONG_BAT_BUOC_THEO_LOAI.items()
+    },
     # Độ tin cậy OCR dưới ngưỡng này thì L05
     "nguong_tin_cay_ocr": NGUONG_TIN_CAY_OCR,
     # Phương sai Laplacian dưới mức này là ảnh mờ (ước lượng, chỉnh theo ảnh mẫu)

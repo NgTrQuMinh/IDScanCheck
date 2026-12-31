@@ -48,6 +48,8 @@ import pandas as pd
 
 # Tên hiển thị tiếng Việt của 3 nhóm lấy từ config.py để thống nhất toàn ứng dụng
 from config import TEN_NHOM
+# G13: nhãn loại giấy tờ và hàm chuẩn hóa mã loại giấy tờ
+from core.models import NHAN_LOAI_GIAY_TO, chuan_hoa_loai_giay_to
 
 # Tên sheet tổng hợp (3 sheet còn lại dùng đúng TEN_NHOM)
 TEN_SHEET_TONG_HOP = "Tổng hợp"
@@ -65,6 +67,8 @@ TEN_COT_LY_DO = "Lý do cần kiểm tra"
 
 # Ánh xạ khóa trường của BanGhi sang tiêu đề cột tiếng Việt có dấu (giữ đúng thứ tự)
 CAC_COT_DU_LIEU = (
+    # G13: loại giấy tờ (CCCD/Hộ chiếu/Giấy phép lái xe)
+    ("loai_giay_to", "Loại giấy tờ"),
     # Số CCCD luôn là chuỗi 12 chữ số, không được để Excel đổi thành số
     ("so_cccd", "Số CCCD"),
     # Họ và tên đầy đủ trên thẻ
@@ -81,6 +85,14 @@ CAC_COT_DU_LIEU = (
     ("ngay_cap", "Ngày cấp"),
     # Ngày hết hạn dạng chuỗi dd/mm/yyyy
     ("ngay_het_han", "Ngày hết hạn"),
+    # G13.03: trường riêng hộ chiếu
+    ("so_ho_chieu", "Số hộ chiếu"),
+    ("quoc_tich", "Quốc tịch"),
+    ("nuoc_cap", "Nước cấp"),
+    ("so_ca_nhan", "Số cá nhân"),
+    # G13.04: trường riêng giấy phép lái xe
+    ("so_giay_phep", "Số giấy phép"),
+    ("hang", "Hạng"),
 )
 
 # Đổi giá trị trường nguồn của bản ghi sang nhãn tiếng Việt hiển thị trên Excel
@@ -252,11 +264,19 @@ def _ghep_ly_do(ban_ghi):
 
 # Tạo danh sách giá trị dữ liệu của một bản ghi dùng chung cho Excel và CSV
 def _tao_gia_tri_du_lieu(ban_ghi, bang_ten_goc=None, co_ly_do=False):
-    """Trả list 8 trường dữ liệu, tên file gốc, nguồn và (nếu cần) lý do."""
+    """Trả list dữ liệu các cột (loại giấy tờ + trường), tên file gốc, nguồn, lý do."""
     # Danh sách giá trị theo đúng thứ tự cột dữ liệu
     ds_gia_tri = []
-    # Lấy 8 trường dữ liệu chuẩn của CCCD
+    # Lấy giá trị các cột dữ liệu của CCCD/hộ chiếu/GPLX
     for khoa, _ in CAC_COT_DU_LIEU:
+        # Cột loại giấy tờ hiển thị nhãn tiếng Việt thay cho mã kỹ thuật
+        if khoa == "loai_giay_to":
+            # Chuẩn hóa mã loại giấy tờ (thiếu/lạ quay về CCCD)
+            ma_loai = chuan_hoa_loai_giay_to(_lay_gia_tri(ban_ghi, khoa))
+            # Thêm nhãn tiếng Việt tương ứng
+            ds_gia_tri.append(NHAN_LOAI_GIAY_TO.get(ma_loai, "CCCD"))
+            # Sang cột kế tiếp
+            continue
         # Đọc giá trị trường tương ứng từ BanGhi hoặc dict
         ds_gia_tri.append(_lay_gia_tri(ban_ghi, khoa))
     # Thêm tên file ảnh gốc (dùng bảng ánh xạ nếu có)

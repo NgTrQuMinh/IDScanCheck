@@ -49,7 +49,7 @@ if __package__ in (None, ""):
 from config import CAU_HINH
 
 # Mô hình bản ghi, kiểu lý do và hàm tạo LyDo chuẩn 3 khóa
-from core.models import BanGhi, LyDo, tao_ly_do
+from core.models import BanGhi, LyDo, chuan_hoa_loai_giay_to, tao_ly_do
 
 # Hàm chuẩn hóa họ tên dùng để lấy lý do L11 (không tự ghi đè dữ liệu)
 from core.normalize import chuan_hoa_ho_ten
@@ -57,8 +57,9 @@ from core.normalize import chuan_hoa_ho_ten
 # Các hàm kiểm tra G7.01–G7.02 và G7.05 dùng lại cho G7.07
 from core.validators import doi_chieu_so_cccd, kiem_tra_ngay_sinh, kiem_tra_so_cccd
 
-# 8 trường dữ liệu in trên thẻ CCCD dùng để xét "không có dữ liệu nào"
+# Các trường dữ liệu dùng để xét "không có dữ liệu nào" và nhận cảnh báo OCR
 TRUONG_DU_LIEU = (
+    # 8 trường CCCD
     "so_cccd",
     "ho_ten",
     "ngay_sinh",
@@ -67,6 +68,14 @@ TRUONG_DU_LIEU = (
     "noi_thuong_tru",
     "ngay_cap",
     "ngay_het_han",
+    # Trường riêng hộ chiếu
+    "so_ho_chieu",
+    "quoc_tich",
+    "nuoc_cap",
+    "so_ca_nhan",
+    # Trường riêng giấy phép lái xe
+    "so_giay_phep",
+    "hang",
 )
 
 # Câu thông báo L04 tương ứng từng mã cảnh báo chất lượng ảnh của preprocess
@@ -96,6 +105,39 @@ def _doc_cau_hinh(cau_hinh: Optional[dict], khoa: str):
         return cau_hinh[khoa]
     # Mặc định đọc từ cấu hình chuẩn của dự án
     return CAU_HINH[khoa]
+
+
+# Lấy danh sách trường bắt buộc theo loại giấy tờ của bản ghi
+def _lay_truong_bat_buoc(ban_ghi, cau_hinh: Optional[dict] = None) -> list:
+    """Trả trường bắt buộc theo loai_giay_to; CCCD giữ tương thích truong_bat_buoc."""
+    # Chuẩn hóa loại giấy tờ; thiếu/lạ quay về CCCD
+    loai = chuan_hoa_loai_giay_to(getattr(ban_ghi, "loai_giay_to", None))
+    # CCCD: ưu tiên khóa truong_bat_buoc nếu người gọi truyền riêng để không phá test cũ
+    if loai == "cccd":
+        # Người gọi truyền riêng truong_bat_buoc thì dùng đúng giá trị đó
+        if isinstance(cau_hinh, dict) and "truong_bat_buoc" in cau_hinh:
+            # Trả bản sao danh sách truyền vào
+            gia_tri = cau_hinh.get("truong_bat_buoc")
+            # Chỉ nhận list/tuple; kiểu khác quay về mặc định bên dưới
+            if isinstance(gia_tri, (list, tuple)):
+                # Trả danh sách trường
+                return list(gia_tri)
+        # Không truyền riêng thì đọc bảng theo loại từ cấu hình
+        bang = _doc_cau_hinh(cau_hinh, "truong_bat_buoc_theo_loai")
+        # Chỉ dùng mục cccd khi bảng hợp lệ
+        if isinstance(bang, dict) and isinstance(bang.get("cccd"), (list, tuple)):
+            # Trả bản sao danh sách CCCD
+            return list(bang["cccd"])
+        # Cuối cùng quay về khóa cấu hình cũ
+        return list(_doc_cau_hinh(cau_hinh, "truong_bat_buoc"))
+    # Hộ chiếu/GPLX: đọc bảng trường bắt buộc theo loại
+    bang = _doc_cau_hinh(cau_hinh, "truong_bat_buoc_theo_loai")
+    # Có mục đúng loại thì dùng mục đó
+    if isinstance(bang, dict) and isinstance(bang.get(loai), (list, tuple)):
+        # Trả bản sao danh sách trường của loại này
+        return list(bang[loai])
+    # Cấu hình cũ không có bảng theo loại thì dùng danh sách trường chung
+    return list(_doc_cau_hinh(cau_hinh, "truong_bat_buoc"))
 
 
 # Kiểm tra một trường có giá trị thực sự hay không (không tính None/rỗng/khoảng trắng)
@@ -170,8 +212,10 @@ def thu_thap_ly_do(
         ban_ghi.ly_do = []
     # Tập khóa các lý do đã có để loại trùng (giữ nguyên lý do cũ của bản ghi)
     da_co = {_khoa_ly_do(ly_do) for ly_do in ban_ghi.ly_do}
-    # Danh sách trường bắt buộc đọc từ cấu hình (mặc định so_cccd, ho_ten, ngay_sinh)
-    truong_bat_buoc = _doc_cau_hinh(cau_hinh, "truong_bat_buoc")
+    # Loại giấy tờ đã chuẩn hóa (cccd/ho_chieu/gplx; thiếu/lạ quay về cccd)
+    loai_giay_to = chuan_hoa_loai_giay_to(getattr(ban_ghi, "loai_giay_to", None))
+    # Danh sách trường bắt buộc theo loại giấy tờ của bản ghi
+    truong_bat_buoc = _lay_truong_bat_buoc(ban_ghi, cau_hinh)
     # Lấy nguồn dữ liệu hiện tại của bản ghi (qr, ocr, ai hoặc tay)
     nguon = getattr(ban_ghi, "nguon", None)
 
@@ -186,8 +230,13 @@ def thu_thap_ly_do(
             _them_ly_do(ban_ghi, da_co, "L01", truong, f"Thiếu {truong}")
 
     # --- L06: số CCCD có giá trị nhưng sai định dạng 12 chữ số ---
-    # Gọi hàm kiểm tra G7.01 một lần, lưu lại để L08 biết đã qua L06 chưa
-    ly_do_so_cccd = kiem_tra_so_cccd(getattr(ban_ghi, "so_cccd", None))
+    # Chỉ kiểm tra CCCD khi bản ghi là CCCD; hộ chiếu/GPLX không có số CCCD
+    if loai_giay_to == "cccd":
+        # Gọi hàm kiểm tra G7.01 một lần, lưu lại để L08 biết đã qua L06 chưa
+        ly_do_so_cccd = kiem_tra_so_cccd(getattr(ban_ghi, "so_cccd", None))
+    else:
+        # Không phải CCCD thì bỏ qua kiểm tra số CCCD
+        ly_do_so_cccd = []
     # Duyệt từng câu lý do L06 do hàm kiểm tra trả về
     for cau in ly_do_so_cccd:
         # Gắn từng câu lý do vào trường so_cccd với mã L06
@@ -202,10 +251,12 @@ def thu_thap_ly_do(
         _them_ly_do(ban_ghi, da_co, "L07", "ngay_sinh", cau)
 
     # --- L08: đối chiếu số CCCD với giới tính và năm sinh (nếu cờ đang bật) ---
-    # Chỉ chạy khi bật cờ, đã qua L06/L07 và có giá trị giới tinh (đúng đặc tả L08)
+    # Chỉ chạy cho CCCD và khi bật cờ, đã qua L06/L07 và có giá trị giới tính
     if (
+        # Bản ghi phải là CCCD
+        loai_giay_to == "cccd"
         # Cờ cấu hình cho phép bật đối chiếu L08
-        _doc_cau_hinh(cau_hinh, "bat_L08")
+        and _doc_cau_hinh(cau_hinh, "bat_L08")
         # Số CCCD phải vừa qua L06 (không còn lý do L06)
         and not ly_do_so_cccd
         # Ngày sinh phải vừa qua L07 (không còn lý do L07)
@@ -427,8 +478,8 @@ def phan_loai(ban_ghi: Optional[BanGhi], cau_hinh: Optional[dict] = None) -> str
         ly_do = []
     # Tập hợp các mã lý do hiện có (bỏ qua phần tử không phải dict)
     cac_ma = {ly_do_item.get("ma") for ly_do_item in ly_do if isinstance(ly_do_item, dict)}
-    # Danh sách trường bắt buộc theo cấu hình đang dùng
-    truong_bat_buoc = _doc_cau_hinh(cau_hinh, "truong_bat_buoc")
+    # Danh sách trường bắt buộc theo loại giấy tờ của bản ghi
+    truong_bat_buoc = _lay_truong_bat_buoc(ban_ghi, cau_hinh)
     # Kiểm tra có trường bắt buộc nào bị thiếu (None/rỗng/toàn khoảng trắng) không
     thieu_truong_bat_buoc = any(
         # Trường thiếu giá trị thì trả True
