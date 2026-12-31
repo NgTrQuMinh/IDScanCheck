@@ -2183,9 +2183,9 @@ def test_g8_11_tab_can_xem_lai_anh_form_to_vang_va_xac_nhan(mo_app, monkeypatch)
     tab = at.tabs[3]
     # Tab có hiển thị ảnh gốc bên trái
     assert len(tab.image) == 1
-    # Form bên phải có đủ 8 ô nhập
-    assert len(tab.text_input) == 8
-    # Nhãn 8 ô khớp tên cột tiếng Việt có dấu
+    # Form bên phải có đủ số ô nhập theo danh sách trường
+    assert len(tab.text_input) == len(COT_DU_LIEU_BANG)
+    # Nhãn các ô khớp tên cột tiếng Việt có dấu
     assert [o.label for o in tab.text_input] == list(COT_DU_LIEU_BANG.values())
     # Ô số CCCD đang hiển thị đúng giá trị lỗi 11 chữ số
     o_so_cccd = [o for o in tab.text_input if (o.key or "").endswith("_so_cccd")][0]
@@ -3915,7 +3915,10 @@ def test_g9_06_xuat_rieng_nhom_du_4_sheet_va_csv_theo_pham_vi():
     assert wb["Chưa rõ"].max_row == 1
     # Sheet Cần xem lại có đúng 1 dòng dữ liệu của bản ghi được chọn
     assert wb["Cần xem lại"].max_row == 2
-    assert wb["Cần xem lại"].cell(row=2, column=2).value == "Trần Thị Bình"
+    # Cột 1 là Loại giấy tờ, cột 2 là Số CCCD, cột 3 là Họ và tên
+    assert wb["Cần xem lại"].cell(row=2, column=1).value == "CCCD"
+    assert wb["Cần xem lại"].cell(row=2, column=2).value == "001090000002"
+    assert wb["Cần xem lại"].cell(row=2, column=3).value == "Trần Thị Bình"
     wb.close()
     # Tạo nội dung CSV cùng phạm vi: có BOM và chỉ chứa đúng nhóm Cần xem lại
     du_lieu_csv = _tao_du_lieu_tai(ket_qua, PHAM_VI_XUAT_CAN_XEM_LAI, "csv")
@@ -4740,3 +4743,86 @@ st.session_state["ket_qua_ro"] = _ket_qua_ro
     thu_muc_tam = Path(at.session_state["thu_muc_tam"])
     assert duong_dan_ro.exists()
     shutil.rmtree(thu_muc_tam, ignore_errors=True)
+
+
+# G13.04: AppTest tab Chưa rõ của GPLX chỉ hiện 5 trường bắt buộc theo loại
+def test_g13_04_apptest_form_chua_ro_gplx_theo_loai(mo_app, monkeypatch):
+    """Form nhập tay GPLX hiện đúng 5 trường bắt buộc và lưu được sang Cần xem lại."""
+
+    # Pipeline giả trả về bản ghi GPLX Chưa rõ không đọc được
+    def process_nhieu_gia(
+        danh_sach_duong_dan, callback_tien_do=None, cau_hinh=None, dung_ai=False
+    ):
+        # Lấy tên file tạm đầu vào
+        ds_duong_dan = list(danh_sach_duong_dan)
+        # Bản ghi GPLX Chưa rõ với lý do L02, không có dữ liệu trường
+        ban_ghi = BanGhi(
+            ten_file=Path(ds_duong_dan[0]).name,
+            loai_giay_to="gplx",
+            nguon="ocr",
+            trang_thai="chua_ro",
+            ly_do=[tao_ly_do("L02", None, "Không đọc được giấy tờ trong ảnh")],
+        )
+        # Trả về đúng 3 nhóm
+        return {"chac_chan": [], "can_xem_lai": [], "chua_ro": [ban_ghi]}
+
+    # Gắn pipeline giả
+    monkeypatch.setattr(pipeline, "process_nhieu", process_nhieu_gia)
+    # Mở ứng dụng
+    at = mo_app()
+    # Tải ảnh PNG hợp lệ
+    at.file_uploader[0].set_value([("gplx_chua_ro.png", ANH_PNG_1X1, "image/png")])
+    # Lưu tạm ảnh
+    at.run(timeout=30)
+    # Bắt đầu trích xuất
+    _nut_bat_dau(at).click()
+    # Chạy lại để nhận kết quả
+    at.run(timeout=30)
+    # Không có lỗi giao diện
+    assert not at.exception
+    # Lấy tab Chưa rõ
+    tab = at.tabs[4]
+    # Form chỉ hiện 5 trường bắt buộc của GPLX
+    assert [o.label for o in tab.text_input] == [
+        "Số giấy phép",
+        "Họ và tên",
+        "Ngày sinh",
+        "Hạng",
+        "Ngày hết hạn",
+    ]
+    # Nhập đủ 5 trường bắt buộc (dữ liệu giả)
+    gia_tri_nhap = {
+        "so_giay_phep": "GIA-000001",
+        "ho_ten": "Nguyen Van Gia",
+        "ngay_sinh": "01/02/1990",
+        "hang": "B2",
+        "ngay_het_han": "01/02/2032",
+    }
+    # Gán giá trị cho từng ô theo mã trường ở cuối key
+    for o in tab.text_input:
+        # Duyệt từng cặp trường và giá trị
+        for truong, gia_tri in gia_tri_nhap.items():
+            # Khớp đúng ô của trường này
+            if (o.key or "").endswith("_" + truong):
+                # Điền giá trị cần nhập
+                o.set_value(gia_tri)
+    # Tìm nút lưu dữ liệu nhập tay
+    nut_nhap = [b for b in tab.button if "nut_nhap_tay" in (b.key or "")][0]
+    # Bấm lưu dữ liệu nhập tay
+    nut_nhap.click()
+    # Chạy lại giao diện
+    at.run(timeout=30)
+    # Không có lỗi giao diện
+    assert not at.exception
+    # Bản ghi chuyển sang Cần xem lại, không lên Chắc chắn
+    ket_qua = at.session_state["ket_qua"]
+    assert len(ket_qua["can_xem_lai"]) == 1
+    assert ket_qua["chac_chan"] == []
+    # Kiểm tra bản ghi sau khi nhập tay
+    ban_ghi = ket_qua["can_xem_lai"][0]
+    assert ban_ghi.loai_giay_to == "gplx"
+    assert ban_ghi.nguon == "tay"
+    assert ban_ghi.nhap_tay is True
+    assert {ly_do["ma"] for ly_do in ban_ghi.ly_do} == {"L12"}
+    assert ban_ghi.so_giay_phep == "GIA-000001"
+    assert ban_ghi.hang == "B2"

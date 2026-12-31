@@ -28,6 +28,7 @@ from config import (
     NGUONG_TIN_CAY_OCR,
     SO_TRANG_PDF_TOI_DA,
     TEN_NHOM,
+    TRUONG_BAT_BUOC_THEO_LOAI,
 )
 
 # Dùng đúng hàm phân loại, thu thập lý do và kiểm tra số CCCD của G7
@@ -41,8 +42,12 @@ from core.exporter import (
     tao_bytes_excel,
 )
 
-# Dùng mẫu LyDo chuẩn của G7 khi cần thêm lý do L10 cho bản ghi
-from core.models import tao_ly_do
+# Dùng mẫu LyDo chuẩn của G7 và nhãn loại giấy tờ của G13
+from core.models import (
+    NHAN_LOAI_GIAY_TO,
+    chuan_hoa_loai_giay_to,
+    tao_ly_do,
+)
 
 # G13.01–G13.02: đọc ảnh từ bộ nhớ, ghi ảnh ra PNG tạm và chuyển PDF thành ảnh
 from core.image_io import doc_anh_tu_bytes, ghi_anh_png
@@ -150,6 +155,8 @@ COT_TEN_FILE = "Tên file"
 
 # Ánh xạ trường dữ liệu của BanGhi sang tên cột tiếng Việt có dấu trong bảng
 COT_DU_LIEU_BANG = {
+    # G13: loại giấy tờ (CCCD/Hộ chiếu/Giấy phép lái xe)
+    "loai_giay_to": "Loại giấy tờ",
     "so_cccd": "Số CCCD",
     "ho_ten": "Họ và tên",
     "ngay_sinh": "Ngày sinh",
@@ -158,10 +165,19 @@ COT_DU_LIEU_BANG = {
     "noi_thuong_tru": "Nơi thường trú",
     "ngay_cap": "Ngày cấp",
     "ngay_het_han": "Ngày hết hạn",
+    # G13.03: trường riêng hộ chiếu
+    "so_ho_chieu": "Số hộ chiếu",
+    "quoc_tich": "Quốc tịch",
+    "nuoc_cap": "Nước cấp",
+    "so_ca_nhan": "Số cá nhân",
+    # G13.04: trường riêng giấy phép lái xe
+    "so_giay_phep": "Số giấy phép",
+    "hang": "Hạng",
 }
 
 # Tên trường tiếng Việt có dấu dùng để ghép câu hướng dẫn (chỉ dùng tên trường, không dùng giá trị)
 TEN_TRUONG_HIEN_THI = {
+    "loai_giay_to": "loại giấy tờ",
     "so_cccd": "số CCCD",
     "ho_ten": "họ tên",
     "ngay_sinh": "ngày sinh",
@@ -170,6 +186,12 @@ TEN_TRUONG_HIEN_THI = {
     "noi_thuong_tru": "nơi thường trú",
     "ngay_cap": "ngày cấp",
     "ngay_het_han": "ngày hết hạn",
+    "so_ho_chieu": "số hộ chiếu",
+    "quoc_tich": "quốc tịch",
+    "nuoc_cap": "nước cấp",
+    "so_ca_nhan": "số cá nhân",
+    "so_giay_phep": "số giấy phép",
+    "hang": "hạng",
 }
 
 # Đổi mã cảnh báo ảnh kỹ thuật ("mo", "qua_toi", ...) sang khóa thân thiện
@@ -983,16 +1005,18 @@ def _ap_dung_gia_tri_form(ban_ghi, gia_tri_form):
     if not isinstance(gia_tri_form, dict):
         # Không có gì để áp dụng
         return tap_truong_doi
-    # Duyệt đủ 8 trường dữ liệu CCCD
+    # Duyệt mọi trường dữ liệu được hiển thị trên form
     for truong in COT_DU_LIEU_BANG:
         # Bỏ qua trường không có trên form
         if truong not in gia_tri_form:
             # Sang trường kế tiếp
             continue
         # Chuẩn hóa giá trị người dùng nhập, ô trống thành None
-        gia_tri_moi = _chuan_hoa_gia_tri_bang(gia_tri_form.get(truong))
-        # Chuẩn hóa giá trị cũ để so sánh công bằng
-        gia_tri_cu = _chuan_hoa_gia_tri_bang(getattr(ban_ghi, truong, None))
+        gia_tri_moi = _chuan_hoa_gia_tri_truong(truong, gia_tri_form.get(truong))
+        # Chuẩn hóa giá trị cũ để so sánh công bằng (cùng chuẩn với giá trị mới)
+        gia_tri_cu = _chuan_hoa_gia_tri_truong(
+            truong, getattr(ban_ghi, truong, None)
+        )
         # Không đổi thì giữ nguyên giá trị cũ
         if gia_tri_moi == gia_tri_cu:
             # Sang trường kế tiếp
@@ -1419,6 +1443,61 @@ def _chuan_hoa_gia_tri_bang(gia_tri):
     return chuoi
 
 
+# Đổi giá trị một trường sang chuỗi hiển thị trên bảng/form (loại giấy tờ dùng nhãn tiếng Việt)
+def _hien_thi_gia_tri_truong(truong, gia_tri):
+    """Trả chuỗi hiển thị của trường; riêng loại giấy tờ đổi mã sang nhãn tiếng Việt."""
+    # Loại giấy tờ hiển thị nhãn tiếng Việt thay vì mã kỹ thuật
+    if truong == "loai_giay_to":
+        # Chuẩn hóa mã rồi tra nhãn, thiếu thì để trống
+        return NHAN_LOAI_GIAY_TO.get(chuan_hoa_loai_giay_to(gia_tri), "")
+    # Các trường khác giữ cách hiển thị chung
+    return _hien_thi_gia_tri_bang(gia_tri)
+
+
+# Chuẩn hóa giá trị người dùng nhập từ bảng/form theo từng trường
+def _chuan_hoa_gia_tri_truong(truong, gia_tri):
+    """Nhận cả nhãn loại giấy tờ (không dấu cũng được) và trả mã chuẩn."""
+    # Chuẩn hóa chung trước: ô trống thành None, bỏ khoảng trắng hai đầu
+    gia_tri_sach = _chuan_hoa_gia_tri_bang(gia_tri)
+    # Riêng loại giấy tờ cần đổi nhãn người dùng nhập về mã chuẩn
+    if truong == "loai_giay_to":
+        # Hàm dùng chung của models: nhận 'ho chieu', 'Hộ chiếu', ... -> 'ho_chieu'
+        return chuan_hoa_loai_giay_to(gia_tri_sach)
+    # Trường khác giữ giá trị đã chuẩn hóa chung
+    return gia_tri_sach
+
+
+# Lấy danh sách trường bắt buộc theo loại giấy tờ của một bản ghi
+def _lay_truong_bat_buoc_theo_loai(cau_hinh_dung, loai_giay_to):
+    """Trả danh sách trường bắt buộc; ưu tiên bảng theo loại, fallback mặc định."""
+    # Chuẩn hóa loại giấy tờ về mã hợp lệ
+    loai_chuan = chuan_hoa_loai_giay_to(loai_giay_to)
+    # Đọc bảng cấu hình theo loại nếu có
+    bang = (
+        cau_hinh_dung.get("truong_bat_buoc_theo_loai")
+        if isinstance(cau_hinh_dung, dict)
+        else None
+    )
+    # Có mục đúng loại thì dùng mục đó
+    if isinstance(bang, dict) and isinstance(bang.get(loai_chuan), (list, tuple)):
+        # Trả bản sao danh sách
+        return list(bang[loai_chuan])
+    # CCCD giữ tương thích với khóa truong_bat_buoc riêng
+    if loai_chuan == "cccd" and isinstance(cau_hinh_dung, dict):
+        # Đọc danh sách truyền riêng
+        ds_rieng = cau_hinh_dung.get("truong_bat_buoc")
+        # Chỉ nhận list/tuple không rỗng
+        if isinstance(ds_rieng, (list, tuple)) and ds_rieng:
+            # Trả bản sao danh sách
+            return list(ds_rieng)
+    # Dự phòng theo hằng số mặc định của config
+    return list(
+        TRUONG_BAT_BUOC_THEO_LOAI.get(
+            loai_chuan, TRUONG_BAT_BUOC_THEO_LOAI["cccd"]
+        )
+    )
+
+
 # Tạo bảng dữ liệu cho tab Chắc chắn với cột mã định danh và tên cột tiếng Việt
 def _tao_bang_chac_chan(ds_chac_chan, bang_ma, bang_ten_file=None, che_so_cccd=False):
     """Trả DataFrame gồm Mã bản ghi, Tên file và 8 cột; che số CCCD nếu bật cờ."""
@@ -1451,8 +1530,8 @@ def _tao_bang_chac_chan(ds_chac_chan, bang_ma, bang_ten_file=None, che_so_cccd=F
         for truong, ten_cot in COT_DU_LIEU_BANG.items():
             # Lấy giá trị trường trên bản ghi, thiếu thì coi như None
             gia_tri = getattr(ban_ghi, truong, None)
-            # Đổi giá trị sang chuỗi hiển thị an toàn
-            gia_tri_hien_thi = _hien_thi_gia_tri_bang(gia_tri)
+            # Đổi giá trị sang chuỗi hiển thị an toàn (loại giấy tờ dùng nhãn)
+            gia_tri_hien_thi = _hien_thi_gia_tri_truong(truong, gia_tri)
             # G11.02: riêng cột số CCCD thì che còn 4 số cuối khi cờ đang bật
             if truong == "so_cccd" and che_so_cccd and gia_tri_hien_thi:
                 # Che số CCCD theo đúng hàm che_so dùng chung với log
@@ -1532,7 +1611,7 @@ def _ap_dung_sua_bang_chac_chan(
                 # Sang trường kế tiếp
                 continue
             # Chuẩn hóa giá trị mới người dùng nhập vào ô
-            gia_tri_moi = _chuan_hoa_gia_tri_bang(dong.get(ten_cot))
+            gia_tri_moi = _chuan_hoa_gia_tri_truong(truong, dong.get(ten_cot))
             # G11.02: khi bảng đang che thì bỏ qua hẳn cột số CCCD, không ghi đè
             if truong == "so_cccd" and che_so_cccd:
                 # Sang trường kế tiếp, giữ nguyên số CCCD thật trên bản ghi
@@ -1546,7 +1625,9 @@ def _ap_dung_sua_bang_chac_chan(
                 # Bỏ qua ô giống dạng đã che để tránh làm hỏng dữ liệu thật
                 continue
             # Chuẩn hóa giá trị cũ đang có trên bản ghi để so sánh
-            gia_tri_cu = _chuan_hoa_gia_tri_bang(getattr(ban_ghi, truong, None))
+            gia_tri_cu = _chuan_hoa_gia_tri_truong(
+                truong, getattr(ban_ghi, truong, None)
+            )
             # Nếu giá trị không đổi thì không ghi đè
             if gia_tri_moi == gia_tri_cu:
                 # Sang trường kế tiếp
@@ -2087,9 +2168,9 @@ def _hien_thi_can_xem_lai(
                 gia_tri_form = {}
                 # Duyệt đủ 8 trường theo thứ tự cột tiếng Việt
                 for truong, ten_cot in COT_DU_LIEU_BANG.items():
-                    # Lấy giá trị hiện có của trường để điền sẵn
-                    gia_tri_hien_co = _hien_thi_gia_tri_bang(
-                        getattr(ban_ghi, truong, None)
+                    # Lấy giá trị hiện có của trường để điền sẵn (loại giấy tờ dùng nhãn)
+                    gia_tri_hien_co = _hien_thi_gia_tri_truong(
+                        truong, getattr(ban_ghi, truong, None)
                     )
                     # Khóa riêng của ô nhập theo bản ghi, phiên bản và trường
                     khoa_nhap = f"o_xem_lai_{khoa}_{phien_ban}_{truong}"
@@ -2205,12 +2286,12 @@ def _hien_thi_chua_ro(
     """Vẽ từng bản ghi Chưa rõ kèm form nhập tay và khu vực thay ảnh khác."""
     # Dùng cấu hình truyền vào nếu hợp lệ, ngược lại dùng cấu hình chuẩn
     cau_hinh_dung = cau_hinh if isinstance(cau_hinh, dict) else CAU_HINH
-    # Lấy danh sách trường bắt buộc từ cấu hình hiện tại
-    ds_truong_bat_buoc = list(
-        cau_hinh_dung.get("truong_bat_buoc") or ("so_cccd", "ho_ten", "ngay_sinh")
-    )
     # Duyệt từng bản ghi chưa rõ
     for ban_ghi in ds_chua_ro:
+        # Lấy danh sách trường bắt buộc theo đúng loại giấy tờ của bản ghi
+        ds_truong_bat_buoc = _lay_truong_bat_buoc_theo_loai(
+            cau_hinh_dung, getattr(ban_ghi, "loai_giay_to", None)
+        )
         # Lấy mã định danh bền vững của bản ghi
         ma_ban_ghi = bang_ma.get(id(ban_ghi), "")
         # Tạo khóa an toàn cho widget/CSS
@@ -2255,8 +2336,8 @@ def _hien_thi_chua_ro(
                     # Lấy nhãn tiếng Việt của trường, thiếu thì dùng mã trường
                     ten_cot = COT_DU_LIEU_BANG.get(truong, str(truong))
                     # Lấy giá trị hiện có để điền sẵn nếu đã có
-                    gia_tri_hien_co = _hien_thi_gia_tri_bang(
-                        getattr(ban_ghi, truong, None)
+                    gia_tri_hien_co = _hien_thi_gia_tri_truong(
+                        truong, getattr(ban_ghi, truong, None)
                     )
                     # Ô nhập văn bản cho trường bắt buộc
                     gia_tri_nhap[truong] = st.text_input(

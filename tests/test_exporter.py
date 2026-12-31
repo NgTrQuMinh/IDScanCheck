@@ -41,8 +41,9 @@ from core.models import BanGhi, tao_ly_do
 # Thứ tự 4 sheet bắt buộc trong file xuất
 DS_SHEET_MONG_DOI = ["Tổng hợp", "Chắc chắn", "Cần xem lại", "Chưa rõ"]
 
-# 8 tiêu đề cột dữ liệu tiếng Việt có dấu
+# Tiêu đề cột dữ liệu tiếng Việt có dấu (CCCD + hộ chiếu + GPLX từ G13)
 DS_COT_DU_LIEU = [
+    "Loại giấy tờ",
     "Số CCCD",
     "Họ và tên",
     "Ngày sinh",
@@ -51,6 +52,12 @@ DS_COT_DU_LIEU = [
     "Nơi thường trú",
     "Ngày cấp",
     "Ngày hết hạn",
+    "Số hộ chiếu",
+    "Quốc tịch",
+    "Nước cấp",
+    "Số cá nhân",
+    "Số giấy phép",
+    "Hạng",
 ]
 
 
@@ -211,8 +218,8 @@ def test_g9_01_danh_sach_rong_van_du_4_sheet_va_tong_bang_0(tmp_path):
         ws = wb[ten_sheet]
         # Chỉ có 1 dòng tiêu đề
         assert ws.max_row == 1
-        # Hai tiêu đề đầu vẫn đúng
-        assert [o.value for o in ws[1]][:2] == ["Số CCCD", "Họ và tên"]
+        # Ba tiêu đề đầu vẫn đúng
+        assert [o.value for o in ws[1]][:3] == ["Loại giấy tờ", "Số CCCD", "Họ và tên"]
     # Đóng workbook
     wb.close()
 
@@ -420,9 +427,9 @@ def test_g9_03_dinh_dang_tieu_de_bo_loc_do_rong_va_mau_nen(tmp_path):
     # Kiểm tra định dạng chung cho cả 4 sheet
     for ten_sheet, so_cot in (
         ("Tổng hợp", 2),
-        ("Chắc chắn", 10),
-        ("Cần xem lại", 11),
-        ("Chưa rõ", 11),
+        ("Chắc chắn", 17),
+        ("Cần xem lại", 18),
+        ("Chưa rõ", 18),
     ):
         # Lấy worksheet
         ws = wb[ten_sheet]
@@ -601,8 +608,9 @@ def test_g9_04_moi_o_du_lieu_la_chuoi_khong_thanh_cong_thuc(tmp_path):
             for so_cot in range(1, ws.max_column + 1):
                 # Lấy ô cần kiểm tra
                 o = ws.cell(row=so_dong, column=so_cot)
-                # Mọi ô dữ liệu phải là chuỗi thật
-                assert o.data_type == "s"
+                # Ô có dữ liệu phải là chuỗi thật (ô rỗng giữ định dạng văn bản)
+                if o.value not in (None, ""):
+                    assert o.data_type == "s"
                 # Và có định dạng văn bản "@"
                 assert o.number_format == "@"
         # Đọc dòng dữ liệu đầu tiên theo tên cột
@@ -702,7 +710,7 @@ def test_g9_05_xuat_csv_utf8_sig_dau_cham_phay_va_noi_dung(tmp_path):
     assert b"\r\n" in du_lieu_tho
     # Giải mã bằng utf-8-sig rồi đọc bằng csv với dấu phân cách chấm phẩy
     noi_dung = du_lieu_tho.decode("utf-8-sig")
-    assert "Nhóm;Số CCCD;Họ và tên" in noi_dung
+    assert "Nhóm;Loại giấy tờ;Số CCCD;Họ và tên" in noi_dung
     # Đọc thành từng dòng theo tên cột để kiểm tra dễ hiểu
     doc_csv = csv.DictReader(io.StringIO(noi_dung), delimiter=";")
     assert doc_csv.fieldnames == TIEU_DE_COT_CSV_MONG_DOI

@@ -35,6 +35,63 @@ def tao_ly_do(ma: str, truong: Optional[str], thong_bao: str) -> LyDo:
 NGUON_HOP_LE = ("qr", "ocr", "ai", "tay")
 TRANG_THAI_HOP_LE = ("chac_chan", "can_xem_lai", "chua_ro")
 
+# G13: loại giấy tờ được hỗ trợ (mặc định CCCD để tương thích dữ liệu cũ)
+LOAI_GIAY_TO_MAC_DINH = "cccd"
+LOAI_GIAY_TO_HOP_LE = ("cccd", "ho_chieu", "gplx")
+
+# Nhãn tiếng Việt của loại giấy tờ để hiển thị trên giao diện/Excel/CSV
+NHAN_LOAI_GIAY_TO = {
+    "cccd": "CCCD",
+    "ho_chieu": "Hộ chiếu",
+    "gplx": "Giấy phép lái xe",
+}
+
+
+# Chuẩn hóa loại giấy tờ về mã chuẩn; thiếu/lạ thì quay về CCCD
+def chuan_hoa_loai_giay_to(gia_tri) -> str:
+    """Trả mã loại giấy tờ hợp lệ ('cccd', 'ho_chieu', 'gplx'); lạ thì 'cccd'."""
+    # None hoặc giá trị không phải chuỗi coi như chưa khai báo
+    if not isinstance(gia_tri, str):
+        # Dùng mặc định CCCD để tương thích dữ liệu cũ
+        return LOAI_GIAY_TO_MAC_DINH
+    # Bỏ khoảng trắng và đổi chữ thường để so khớp
+    khoa = gia_tri.strip().lower()
+    # Chấp nhận cả mã chuẩn lẫn nhãn tiếng Việt người dùng có thể nhập
+    bang_nhan = {
+        "cccd": "cccd",
+        "can cuoc cong dan": "cccd",
+        "can cuoc": "cccd",
+        "ho chieu": "ho_chieu",
+        "ho_chieu": "ho_chieu",
+        "passport": "ho_chieu",
+        "gplx": "gplx",
+        "giay phep lai xe": "gplx",
+        "giay_phep_lai_xe": "gplx",
+        "bang lai": "gplx",
+        "license": "gplx",
+    }
+    # Chuẩn hóa bỏ dấu để nhận cả cách viết không dấu
+    khong_dau = []
+    # Duyệt từng ký tự để bỏ dấu tiếng Việt đơn giản
+    import unicodedata
+
+    # Chuẩn hóa NFC trước khi tách dấu
+    for ky_tu in unicodedata.normalize("NFC", khoa):
+        # Đ/đ không tách dấu bằng NFD được nên đổi sang d
+        if ky_tu in ("đ", "Đ"):
+            # Thêm d thường
+            khong_dau.append("d")
+            # Sang ký tự kế tiếp
+            continue
+        # Tách dấu và lấy ký tự gốc
+        tach = unicodedata.normalize("NFD", ky_tu)
+        # Ký tự gốc là phần tử đầu
+        khong_dau.append(tach[0] if tach else ky_tu)
+    # Ghép lại thành chuỗi không dấu, chữ thường, gộp khoảng trắng
+    khoa_khong_dau = " ".join("".join(khong_dau).split())
+    # Tra bảng nhãn; không nhận ra thì về CCCD
+    return bang_nhan.get(khoa_khong_dau, LOAI_GIAY_TO_MAC_DINH)
+
 
 @dataclass
 class BanGhi:
@@ -47,6 +104,9 @@ class BanGhi:
     # Tên file ảnh gốc (bắt buộc)
     ten_file: str
 
+    # G13: loại giấy tờ của ảnh (mặc định CCCD để tương thích dữ liệu cũ)
+    loai_giay_to: str = LOAI_GIAY_TO_MAC_DINH
+
     # Các trường dữ liệu in trên thẻ CCCD; chưa đọc được thì để None
     so_cccd: Optional[str] = None        # Chuỗi 12 chữ số, không dùng số nguyên
     ho_ten: Optional[str] = None
@@ -56,6 +116,16 @@ class BanGhi:
     noi_thuong_tru: Optional[str] = None
     ngay_cap: Optional[str] = None       # Định dạng dd/mm/yyyy
     ngay_het_han: Optional[str] = None   # Định dạng dd/mm/yyyy
+
+    # G13.03: trường riêng của hộ chiếu đọc từ MRZ (dùng chung ho_ten/ngay_sinh/...)
+    so_ho_chieu: Optional[str] = None
+    quoc_tich: Optional[str] = None
+    nuoc_cap: Optional[str] = None
+    so_ca_nhan: Optional[str] = None
+
+    # G13.04: trường riêng của giấy phép lái xe (dùng chung ho_ten/ngay_sinh/...)
+    so_giay_phep: Optional[str] = None
+    hang: Optional[str] = None
 
     # Nguồn dữ liệu chính: "qr", "ocr", "ai" hoặc "tay" (người dùng nhập tay)
     nguon: str = "ocr"
@@ -89,6 +159,7 @@ class BanGhi:
         # Trả về đầy đủ các trường; sao chép list/dict để tránh sửa nhầm bản gốc
         return {
             "ten_file": self.ten_file,
+            "loai_giay_to": self.loai_giay_to,
             "so_cccd": self.so_cccd,
             "ho_ten": self.ho_ten,
             "ngay_sinh": self.ngay_sinh,
@@ -97,6 +168,12 @@ class BanGhi:
             "noi_thuong_tru": self.noi_thuong_tru,
             "ngay_cap": self.ngay_cap,
             "ngay_het_han": self.ngay_het_han,
+            "so_ho_chieu": self.so_ho_chieu,
+            "quoc_tich": self.quoc_tich,
+            "nuoc_cap": self.nuoc_cap,
+            "so_ca_nhan": self.so_ca_nhan,
+            "so_giay_phep": self.so_giay_phep,
+            "hang": self.hang,
             "nguon": self.nguon,
             "do_tin_cay": self.do_tin_cay,
             "do_tin_cay_truong": dict(self.do_tin_cay_truong) if self.do_tin_cay_truong else None,
